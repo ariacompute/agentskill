@@ -307,10 +307,10 @@ if run_hub sync --apply >"$TMP/sync" 2>&1; then
 else
     bad "AC-11 sync reports totals"
 fi
-if run_hub bind-example >"$TMP/dry-bind" 2>&1; then
-    expect_contains "$TMP/dry-bind" "[dry-run] payload printed above" "AC-9 bind-example dry-run"
+if run_hub bind-skills >"$TMP/dry-bind" 2>&1; then
+    expect_contains "$TMP/dry-bind" "[dry-run] payload printed above" "AC-9 bind-skills dry-run"
 else
-    bad "AC-9 bind-example dry-run"
+    bad "AC-9 bind-skills dry-run"
 fi
 
 # --- AC-8, AC-12, AC-17: pull, byte fidelity, tamper -----------------------
@@ -421,7 +421,7 @@ fi
 set_state 'missing_manual=[]'
 
 # --- AC-15: binding --------------------------------------------------------
-if run_hub bind-example --apply >"$TMP/bind" 2>&1; then
+if run_hub bind-skills --apply >"$TMP/bind" 2>&1; then
     expect_contains "$TMP/bind" "agent demo-agent updated" "AC-15 bind applied"
 else
     bad "AC-15 bind applied"
@@ -432,7 +432,7 @@ ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
 assert len(ids) == 4 and len(set(ids)) == 4, ids
 PY
 then ok "AC-15 four distinct skill ids bound"; else bad "AC-15 four distinct skill ids bound"; fi
-if run_hub bind-example --apply >"$TMP/bind2" 2>&1; then
+if run_hub bind-skills --apply >"$TMP/bind2" 2>&1; then
     if python3 - "$TMP/state.json" <<'PY'
 import json, sys
 ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]

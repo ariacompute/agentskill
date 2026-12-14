@@ -46,14 +46,14 @@
 把它们送进 agenthub、再拉到 agent 的脚本。仓库不含服务端、agent 运行时、模型调用与数据库。
 
 ```
-install → register → sync → pull → bind-example
+install → register → sync → pull → bind-skills
 ```
 
 - **install**：把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。
 - **register**：创建或更新 `kind=skill` 注册源。
 - **sync**：把这四条记录导入 agenthub 资源目录。
 - **pull**：逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 技能目录。
-- **bind-example**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
+- **bind-skills**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
 
 ## 🧩 技能
 
@@ -85,25 +85,33 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
-./scripts/agenthub-skill-source.sh bind-example --apply --agent demo-agent
+./scripts/agenthub-skill-source.sh bind-skills --apply --agent demo-agent
 ```
 
+| 命令 | 含义 |
+| --- | --- |
+| `install` | 把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。 |
+| `register` | 创建或更新 `kind=skill` 注册源（依据 `registry/agenthub-source.json`）。 |
+| `sync` | 把这四条技能记录导入 agenthub 资源目录（依据 `registry/skills.json`）。 |
+| `pull` | 逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 的技能目录。 |
+| `bind-skills` | 打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。 |
+
 所有子命令默认 **dry-run**，只有 `--apply` 才写。dry-run 仍可能发只读 GET（`register` 与
-`sync` 查源，`bind-example` 读资源）；`pull` 还会下载并校验正文。没有 `--apply` 时，不会向磁盘
+`sync` 查源，`bind-skills` 读资源）；`pull` 还会下载并校验正文。没有 `--apply` 时，不会向磁盘
 或 agenthub 写入任何东西。
 
 | 设置 | 默认值 | 作用 |
 | --- | --- | --- |
 | `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub 地址 |
 | `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | 注册源与记录的命名空间 |
-| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-example` 的目标 agent |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-skills` 的目标 agent |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | install 与 pull 使用的容器 |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | 容器内 agenthub 文件根目录 |
 | `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录；前者即 agent 自身的目录变量 |
 
 `pull` 默认写入 agent 容器的 `$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）；`--via host`
 改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认 `pull` 需要 docker 权限。旧名
-`AGENT_SKILLS_DIR` 已弃用：新变量未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
+`AGENT_SKILLS_DIR` 已弃用：`AGENT_RSI_SKILLS_DIR` 未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
 不会静默回落到默认目录。告警在参数解析之后才打印，`--help` 不受影响。
 
 `install` / `register` / `sync` 都会在执行前校验 `registry/skills.json` 每条 `url` 均以
@@ -218,7 +226,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 <div align="right">
 

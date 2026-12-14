@@ -6,14 +6,14 @@ agentskill 交付 Aria 的四份生产运维域技能手册、把它们发布出
 agenthub、再拉到 agent 的脚本链：
 
 ```
-install → register → sync → pull → bind-example
+install → register → sync → pull → bind-skills
 ```
 
 - **install**：把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。
 - **register**：创建或更新 `kind=skill` 注册源。
 - **sync**：把这四条 skill 记录导入 agenthub 资源目录。
 - **pull**：逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 技能目录。
-- **bind-example**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
+- **bind-skills**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
 
 仓库只含手册、载荷与脚本，不含服务端、agent 运行时、模型调用或数据库代码。
 
@@ -47,14 +47,14 @@ install → register → sync → pull → bind-example
 ## 四、同步脚本
 
 `scripts/agenthub-skill-source.sh` 是唯一入口。所有子命令默认 dry-run，只有 `--apply` 才写。
-dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读资源），`pull` 还会下载并
+dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读资源），`pull` 还会下载并
 校验正文；但没有 `--apply` 时一律不落盘。
 
 | 选项 / 环境变量 | 作用 |
 | --- | --- |
 | `--hub-url` / `AGENTHUB_URL` | agenthub 地址（默认 `http://localhost:3500`） |
 | `--namespace` / `AGENTHUB_SKILL_NAMESPACE` | 注册命名空间（默认 `agentskill`） |
-| `--agent` / `AGENTHUB_SKILL_AGENT` | `bind-example` 的目标 agent（默认 `demo-agent`） |
+| `--agent` / `AGENTHUB_SKILL_AGENT` | `bind-skills` 的目标 agent（默认 `demo-agent`） |
 | `--via container` / `host` | pull 落点：agent 容器（默认）或宿主机目录 |
 | `--force` | 覆盖本地字节已漂移、或未记录的目录 |
 | `--prune` | 删除 manifest 里记录、但上游已不再列出的目录 |
@@ -72,7 +72,7 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 ## 五、pull 行为
 
@@ -127,4 +127,4 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 
 首次部署仍需对真实实例依次执行
 `install --apply → register --apply → sync --apply → pull --apply`，再执行
-`bind-example --apply`；这条链的验收项是 `requirements.md` 的 AC-10 – AC-17。
+`bind-skills --apply`；这条链的验收项是 `requirements.md` 的 AC-10 – AC-17。

@@ -19,7 +19,7 @@
 ```
 install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
   → sync（源 → agenthub 资源目录）→ pull（/manual → agent 技能目录）
-  → bind-example（示例：把四个技能绑到一个 agent）
+  → bind-skills（示例：把四个技能绑到一个 agent）
 ```
 
 `file://` 端点指向**目录**而不是文件；没执行 `install` 时 `/api/resources/{id}/manual` 返回 404，
@@ -69,7 +69,7 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 ### 脚本
 
 - **默认 dry-run**：没有 `--apply` 时只打印将发的请求 / 将写的文件。dry-run 仍可能发只读 GET
-  （`register`/`sync` 查源、`bind-example` 读资源），`pull` 还会下载并校验正文，但都不写盘。
+  （`register`/`sync` 查源、`bind-skills` 读资源），`pull` 还会下载并校验正文，但都不写盘。
   新增子命令必须保持这个默认。
 - 凭据只从环境读，绝不落盘：`AGENTHUB_API_KEY` 优先；否则 `AGENTHUB_EMAIL` +
   `AGENTHUB_PASSWORD` 登录，cookie 放 `mktemp` 文件并在 `trap` 里退出即删。
@@ -92,7 +92,7 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 ## 常用命令
 
@@ -105,8 +105,8 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply                 # 默认 --via container
-./scripts/agenthub-skill-source.sh bind-example                 # 只打印 payload
-./scripts/agenthub-skill-source.sh bind-example --apply --agent <name>
+./scripts/agenthub-skill-source.sh bind-skills                 # 只打印 payload
+./scripts/agenthub-skill-source.sh bind-skills --apply --agent <name>
 ```
 
 `--via host` 写 `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）；容器侧落点由
@@ -149,7 +149,7 @@ PY
 ```
 
 真机验收需要 agenthub ≥ 3500 可达、四个技能已 `install`、镜像包含 `GET /api/resources/{id}/manual`；
-然后按 `register --apply` → `sync --apply` → `pull --apply` 的顺序跑，并用 `bind-example --apply`
+然后按 `register --apply` → `sync --apply` → `pull --apply` 的顺序跑，并用 `bind-skills --apply`
 验证绑定。验收口径见 `requirements.md` §7。
 
 ## 变更检查清单

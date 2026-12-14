@@ -15,7 +15,7 @@
 | `skills/knowledge-qa/SKILL.md` | 知识问答（F4-04） | 完成 |
 | `registry/skills.json` | 四条 skill 目录载荷 | 完成 |
 | `registry/agenthub-source.json` | `kind=skill` 源（namespace/name = agentskill） | 完成 |
-| `scripts/agenthub-skill-source.sh` | install / register / sync / pull / bind-example | 完成 |
+| `scripts/agenthub-skill-source.sh` | install / register / sync / pull / bind-skills | 完成 |
 | `README.md` / `README_cn.md` | 中英双语入口（按 agenthub README 风格） | 完成 |
 | `releasenotes.md` / `releasenotes_cn.md` | 中英发布说明 | 完成 |
 | `AGENTS.md` | 工程上下文与硬约束 | 完成 |

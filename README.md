@@ -48,7 +48,7 @@ agenthub and out to an agent. There is no server, no agent runtime, no model cal
 database here.
 
 ```
-install → register → sync → pull → bind-example
+install → register → sync → pull → bind-skills
 ```
 
 - **install** copies the manuals into the agenthub container so their `file://` endpoints resolve.
@@ -56,7 +56,7 @@ install → register → sync → pull → bind-example
 - **sync** imports the four records into agenthub's catalogue.
 - **pull** reads each manual through `GET /api/resources/{id}/manual` and writes it into an
   agent's skill directory.
-- **bind-example** prints, and with `--apply` saves, an agent record binding the four skills.
+- **bind-skills** prints, and with `--apply` saves, an agent record binding the four skills.
 
 ## 🧩 Skills
 
@@ -89,11 +89,19 @@ python3 -m http.server 8099 --bind 0.0.0.0  # internal network only
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
-./scripts/agenthub-skill-source.sh bind-example --apply --agent demo-agent
+./scripts/agenthub-skill-source.sh bind-skills --apply --agent demo-agent
 ```
 
+| Command | Meaning |
+| --- | --- |
+| `install` | Copies the manuals into the agenthub container so their `file://` endpoints resolve. |
+| `register` | Creates or updates a `kind=skill` registry source (from `registry/agenthub-source.json`). |
+| `sync` | Imports the four skill records into agenthub's catalogue (from `registry/skills.json`). |
+| `pull` | Reads each manual through `GET /api/resources/{id}/manual` and writes it into the agent's skill directory. |
+| `bind-skills` | Prints, and with `--apply` saves, a record binding the four skills to an agent. |
+
 Every subcommand is a **dry run** unless `--apply` is passed. Dry runs may still issue read-only
-GETs (`register` and `sync` look up the source, `bind-example` reads resources); `pull` also
+GETs (`register` and `sync` look up the source, `bind-skills` reads resources); `pull` also
 downloads and validates each manual. Nothing is written to disk or to agenthub without
 `--apply`.
 
@@ -101,7 +109,7 @@ downloads and validates each manual. Nothing is written to disk or to agenthub w
 | --- | --- | --- |
 | `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub base URL |
 | `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | registry namespace for the source and records |
-| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent bound by `bind-example` |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent bound by `bind-skills` |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | containers for install and pull |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | agenthub file root inside the container |
 | `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | container-side and host-side pull targets; the first is the agent's own catalog variable |
@@ -237,7 +245,7 @@ deleted, or was written by an older version, existing directories are all classi
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 <div align="right">
 

@@ -126,7 +126,7 @@
 
 ## 5. 绑定示例（SK-5）
 
-- `bind-example` 读取已批准的四个技能与目标 agent（默认 `demo-agent`，可用 `--agent` 或
+- `bind-skills` 读取已批准的四个技能与目标 agent（默认 `demo-agent`，可用 `--agent` 或
   `AGENTHUB_SKILL_AGENT` 指定）。
 - 只向 `kind_config.agent.skills` 追加尚不存在的 skill id，保留原有顺序与其它字段；不得重复。
 - 有技能尚未同步时直接报错并列出缺失名称，不发送 `PUT`。
@@ -138,7 +138,7 @@
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 - **凭据**：只从环境读；`AGENTHUB_API_KEY` 优先，否则邮箱 + 密码登录。cookie 文件是临时文件，
   退出（含失败）即删除；脚本不写任何凭据。
@@ -166,7 +166,7 @@
 - AC-6 `install` 打印 `docker exec … mkdir -p` 与 `docker cp …`，并报告 4 份手册。
 - AC-7 `register` / `sync` 打印将发的 `POST` / `PUT` 与 payload，不创建、不更新源。
 - AC-8 `pull` 只做 GET 与下载校验，打印 `would write …`；目标目录字节不变。
-- AC-9 `bind-example` 打印 agent 名与要绑定的技能，不发送 `PUT`。
+- AC-9 `bind-skills` 打印 agent 名与要绑定的技能，不发送 `PUT`。
 
 **apply（需要 live agenthub）**
 
@@ -176,7 +176,7 @@
 - AC-12 `pull --apply` 在目标目录生成四个技能目录与 manifest；再次执行为 `no skill changed`。
 - AC-13 手改一份本地 `SKILL.md` 后：默认 `skip-drift`；`--force` 覆盖并更新 manifest。
 - AC-14 上游移除一条并 `--prune`：只删该记录目录；未记录目录保留。
-- AC-15 `bind-example --apply` 后 agent 的 `skills` 含四个 id，重复执行不产生重复项。
+- AC-15 `bind-skills --apply` 后 agent 的 `skills` 含四个 id，重复执行不产生重复项。
 
 **安全**
 

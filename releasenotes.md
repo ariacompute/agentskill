@@ -6,7 +6,7 @@ agentskill ships four production-operations skill manuals for Aria, the registry
 payloads that publish them, and one script that carries them end to end:
 
 ```
-install → register → sync → pull → bind-example
+install → register → sync → pull → bind-skills
 ```
 
 - **install** copies the manuals into the agenthub container so their `file://`
@@ -15,7 +15,7 @@ install → register → sync → pull → bind-example
 - **sync** imports the four skill records into agenthub's catalogue.
 - **pull** reads each manual through `GET /api/resources/{id}/manual` and writes
   it into an agent's skill directory.
-- **bind-example** prints (and with `--apply`, saves) an agent record binding the
+- **bind-skills** prints (and with `--apply`, saves) an agent record binding the
   four skills.
 
 The repository contains no server, agent runtime, model call or database code.
@@ -57,14 +57,14 @@ must not be exposed to the public internet.
 
 `scripts/agenthub-skill-source.sh` is the only entry point. Every subcommand is a
 dry run unless `--apply` is passed. Dry runs may still issue read-only GETs
-(register and sync look up the source, bind-example reads resources); `pull` also
+(register and sync look up the source, bind-skills reads resources); `pull` also
 downloads and validates each manual. Nothing is written without `--apply`.
 
 | Option / environment | Effect |
 | --- | --- |
 | `--hub-url` / `AGENTHUB_URL` | agenthub base URL (default `http://localhost:3500`) |
 | `--namespace` / `AGENTHUB_SKILL_NAMESPACE` | registry namespace (default `agentskill`) |
-| `--agent` / `AGENTHUB_SKILL_AGENT` | agent bound by `bind-example` (default `demo-agent`) |
+| `--agent` / `AGENTHUB_SKILL_AGENT` | agent bound by `bind-skills` (default `demo-agent`) |
 | `--via container` or `host` | pull destination: agent container (default) or host directory |
 | `--force` | overwrite a local copy whose bytes drifted, or an unrecorded directory |
 | `--prune` | delete directories recorded in the manifest that the source no longer lists |
@@ -84,7 +84,7 @@ including on failure.
 | --- | --- |
 | `register` / `sync` | `sources:manage` |
 | `pull` | `resources:read` |
-| `bind-example --apply` | `resources:write` |
+| `bind-skills --apply` | `resources:write` |
 
 ## 5. Pull behaviour
 
@@ -156,5 +156,5 @@ docker commands and reports four manuals.
 
 The first live deployment still has to run
 `install --apply → register --apply → sync --apply → pull --apply` and then
-`bind-example --apply` against a real instance; the acceptance criteria for that
+`bind-skills --apply` against a real instance; the acceptance criteria for that
 chain are AC-10–AC-17 in `requirements.md`.

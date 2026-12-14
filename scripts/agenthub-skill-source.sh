@@ -29,14 +29,14 @@ TMP_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: scripts/agenthub-skill-source.sh <install|register|sync|pull|bind-example> [options]
+Usage: scripts/agenthub-skill-source.sh <install|register|sync|pull|bind-skills> [options]
 
 Subcommands:
   install        copy skills/ into the agenthub container so file:// endpoints resolve
   register       create or update the kind=skill registry source on agenthub
   sync           run one sync of that source, importing the skill records
   pull           fetch each synced skill manual and write it into the agent's skill dir
-  bind-example   print (and with --apply, PUT) an agent record binding the four skills
+  bind-skills   print (and with --apply, PUT) an agent record binding the four skills
 
 Options:
   --apply                 actually perform writes; without it every subcommand is a dry run
@@ -45,7 +45,7 @@ Options:
   --prune                 pull: delete skill directories the source no longer lists
   --hub-url URL           agenthub base URL (default $AGENTHUB_URL or http://localhost:3500)
   --namespace NAME        registry namespace for the source and its records (default agentskill)
-  --agent NAME            agent resource name bind-example targets (default demo-agent)
+  --agent NAME            agent resource name bind-skills targets (default demo-agent)
   --container NAME        agent container for --via container (default agenticops-agent-cloud-1)
   -h, --help              show this help
 
@@ -86,7 +86,7 @@ trap cleanup EXIT
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        install|register|sync|pull|bind-example)
+        install|register|sync|pull|bind-skills)
             SUBCOMMAND="$1"
             shift
             ;;
@@ -631,6 +631,6 @@ case "$SUBCOMMAND" in
     register) cmd_register ;;
     sync) cmd_sync ;;
     pull) cmd_pull ;;
-    bind-example) cmd_bind ;;
+    bind-skills) cmd_bind ;;
     *) die "unknown subcommand: $SUBCOMMAND" ;;
 esac

@@ -64,9 +64,11 @@ install → register → sync → pull → bind-example
 | [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草报告，每个待复核字段显式标注 |
 | [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | 先判可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
 
-四份手册都是**只读**的：允许调用的工具仅为 `search_terms`、`graph_retrieve`、`read_knowledge`、
-`query`、`neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）。它们不派单、不改配置、
-不重启或扩缩容、不写知识或图谱、不跑计算、不重建索引。
+四份手册都是**只读**的：允许调用的工具固定为 `search_terms`、`graph_retrieve`、
+`read_knowledge`、`query`、`neighbors`、`path`、`check_answerable` 七项。这七项对四份手册共同
+适用，与各手册的“允许工具”表以及 `registry/skills.json` 的 `tools` 数组逐项对齐。
+`check_answerable` 是通用图工具，并非知识问答专用。它们不派单、不改配置、不重启或扩缩容、不写
+知识或图谱、不跑计算、不重建索引。
 
 ## 🚀 快速开始
 
@@ -100,7 +102,13 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录；前者即 agent 自身的目录变量 |
 
 `pull` 默认写入 agent 容器的 `$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）；`--via host`
-改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认 `pull` 需要 docker 权限。
+改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认 `pull` 需要 docker 权限。旧名
+`AGENT_SKILLS_DIR` 已弃用：新变量未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
+不会静默回落到默认目录。
+
+`install` 在复制前校验 `registry/skills.json` 每条 `url` 均以
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头；覆盖文件根目录或命名空间而未同步改载荷时
+会立即报错，而不是留下 pull 阶段返回 404 的手册。
 
 ## 📄 手册格式
 
@@ -123,7 +131,8 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
    agent 取目录名当技能名、首个非空行当描述。
 2. 正文只有一个**编号步骤列表**，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，agenthub 按
    编号行解析步骤序列。
-3. 其余信息都写成表格——元信息、置信度与降级、安全红线；不写长段散文。
+3. 其余信息都写成表格——元信息、置信度与降级、安全红线；不写长段散文。唯一例外是输出契约的
+   一个 fenced `json` 示例块：它不算步骤，agenthub 的步骤解析会整段忽略代码块。
 
 目录名就是技能名。改 slug 必须在同一次改动里同步更新 `registry/skills.json` 的 `name`、`url`、
 `package` 与 `docs`，否则 `pull` 写入的目录没有记录指向。
@@ -146,7 +155,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
-  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path"],
+  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path", "check_answerable"],
   "package": "skills/fault-scoping",
   "docs": "skills/fault-scoping/SKILL.md"
 }
@@ -177,9 +186,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | 本地状态 | 动作 |
 | --- | --- |
 | 目录或 `SKILL.md` 不存在 | `create` |
-| 本地 sha256 等于上游 sha256 | `skip-unchanged` |
+| 目录存在但 manifest 无记录（即使字节与上游一致） | `skip-unrecorded`，不写入 manifest；`--force` 才纳入 |
+| manifest 记录 == 本地 sha256 == 上游 sha256 | `skip-unchanged` |
 | 本地 sha256 等于 manifest 记录、上游已变 | `update` |
-| 本地 sha256 与 manifest 不一致，或目录未记录 | 跳过；`--force` 才覆盖 |
+| 本地 sha256 与 manifest 不一致 | `skip-drift`；`--force` 才覆盖 |
 
 写盘前，`pull` 会校验：安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256`
 一致、`bytes` 给出时也一致。目标目录的 `.agenthub-skills.json` 记录
@@ -225,8 +235,16 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 
 ## 🧪 验证
 
-仓库没有自动化测试套件。离线检查覆盖脚本语法、两份注册载荷与手册格式契约（四条记录、名称
-唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter）：
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（内置本地 agenthub 替身的自包含验收套件），
+覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、
+正文不超过 256 KiB、无 front matter），以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、
+`--prune`、未记录目录与 404 分支；CI 跑同一条命令：
+
+```bash
+make verify
+```
+
+单独的离线检查（下方格式守卫输出 `ok`）：
 
 ```bash
 bash -n scripts/agenthub-skill-source.sh

@@ -68,9 +68,11 @@ install → register → sync → pull → bind-example
 | [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | Checks answerability first, then answers with `concept_id@version#content_hash` citations |
 
 All four are **read-only**: the only tools they may call are `search_terms`, `graph_retrieve`,
-`read_knowledge`, `query`, `neighbors` and `path` (`knowledge-qa` also allows
-`check_answerable`). They never dispatch work, change configuration, restart or scale a
-service, write knowledge or the graph, run computations or rebuild an index.
+`read_knowledge`, `query`, `neighbors`, `path` and `check_answerable`. The seven tools apply to
+all four manuals and match each manual's "allowed tools" table and the `tools` array in
+`registry/skills.json`. `check_answerable` is a general graph tool, not a knowledge-QA-only one.
+They never dispatch work, change configuration, restart or scale a service, write knowledge or
+the graph, run computations or rebuild an index.
 
 ## 🚀 Quick start
 
@@ -106,7 +108,13 @@ downloads and validates each manual. Nothing is written to disk or to agenthub w
 
 `pull` writes into the agent container by default, at `$AGENT_RSI_SKILLS_DIR` (default
 `/app/.aria/skills`); `--via host` writes `$AGENTSKILL_SKILLS_DIR` instead. Docker access is
-needed only for `install` and the default `pull`.
+needed only for `install` and the default `pull`. The old name `AGENT_SKILLS_DIR` is deprecated:
+the script honours it with a warning when `AGENT_RSI_SKILLS_DIR` is unset, and warns that it is
+ignored when both are set — never silently falling back to the default directory.
+
+`install` verifies before copying that every `url` in `registry/skills.json` starts with
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`. Overriding the files root or the namespace
+without updating the payload fails fast rather than producing manuals that return 404 on pull.
 
 ## 📄 Skill format
 
@@ -131,7 +139,8 @@ Each skill is one `SKILL.md` with three shapes that different consumers rely on:
 2. The body has **one numbered step list**, 8–10 steps, each under 200 characters. No unordered
    `-` steps: agenthub parses numbered lines as the step sequence.
 3. Everything else lives in tables — metadata, confidence and degradation, safety rules. No
-   long prose sections.
+   long prose sections. The one exception is a single fenced `json` output example; it is not a
+   step and agenthub's step parser ignores code blocks entirely.
 
 The directory name is the skill name. Renaming a slug means updating `name`, `url`, `package`
 and `docs` in `registry/skills.json` in the same change, or `pull` will write a directory that no
@@ -156,7 +165,7 @@ inside the agenthub container, not a file:
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
-  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path"],
+  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path", "check_answerable"],
   "package": "skills/fault-scoping",
   "docs": "skills/fault-scoping/SKILL.md"
 }
@@ -188,9 +197,10 @@ manual and decides what to do with the local copy:
 | Local state | Action |
 | --- | --- |
 | Directory or `SKILL.md` missing | `create` |
-| Local sha256 equals the upstream sha256 | `skip-unchanged` |
+| Directory exists but is absent from the manifest (even if bytes equal upstream) | `skip-unrecorded`; not recorded in the manifest, `--force` adopts it |
+| Manifest sha256 == local sha256 == upstream sha256 | `skip-unchanged` |
 | Local sha256 equals the manifest record, upstream changed | `update` |
-| Local sha256 drifted from the manifest, or the directory is unrecorded | skip; `--force` overwrites |
+| Local sha256 drifted from the manifest | `skip-drift`; `--force` overwrites |
 
 Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of at most
 256 KiB, the response `sha256`, and `bytes` when supplied. The destination records
@@ -241,9 +251,17 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-The repository has no automated test suite. Offline checks cover the script syntax, both registry
-payloads, and the manual format contract (four records, unique names, 8–10 numbered steps, under
-200 characters per step, under 256 KiB, no front matter):
+`make verify` runs `bash -n` plus `tests/acceptance.sh`, a self-contained suite with a local
+agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
+(four records, unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
+no front matter) and the pull branches for create, idempotence, tampered digests, drift,
+`--force`, `--prune`, unrecorded directories and 404 manuals. CI runs the same command:
+
+```bash
+make verify
+```
+
+Individual offline checks (the format guard below prints `ok`):
 
 ```bash
 bash -n scripts/agenthub-skill-source.sh

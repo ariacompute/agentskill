@@ -27,7 +27,8 @@ install → register → sync → pull → bind-example
 | `knowledge-qa` | F4-04 | 先判知识库可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
 
 每份手册都是一个 `SKILL.md`：首行 `# 中文标题（slug）`，无 YAML front matter，正文只有一个
-8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格。这三处格式被不同消费方读取——agenthub
+8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格；输出契约另附一个 fenced `json` 示例块，
+步骤解析会整段忽略。这三处格式被不同消费方读取——agenthub
 取首个 `# ` 行当标题、`数字.` 行当步骤；agent 取目录名当技能名、首个非空行当描述——因此是格式
 契约，不是写作风格。
 
@@ -58,6 +59,7 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 | `--prune` | 删除 manifest 里记录、但上游已不再列出的目录 |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | install 与 pull 使用的容器名 |
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
+| `AGENT_SKILLS_DIR`（已弃用） | `AGENT_RSI_SKILLS_DIR` 的旧别名：新变量未设置时兼容读取并告警；两者都设置时告警并忽略旧名 |
 
 凭据只从环境读取：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
@@ -87,9 +89,9 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 
 ## 六、安全
 
-- 技能只读：允许工具仅为 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
-  `neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）。不派单、不改配置、不重启、
-  不扩缩容、不写知识或图谱、不跑计算、不重建索引。
+- 技能只读：允许工具固定为 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
+  `neighbors`、`path`、`check_answerable` 七项，四份手册一致并与 `registry/skills.json` 的
+  `tools` 数组逐项对齐。不派单、不改配置、不重启、不扩缩容、不写知识或图谱、不跑计算、不重建索引。
 - `ai_generated` 与 `requires_human_confirm` 恒为 true；低置信度结论交人工。
 - 输出不含凭据、令牌、内网地址与个人隐私。
 - 脚本不保存凭据；每次覆盖前都做 slug、尺寸、哈希与首行校验。
@@ -110,8 +112,10 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 
 ## 九、验证
 
-本版本离线检查通过：脚本 `bash -n`、两份 registry JSON 解析，以及四份手册的格式守卫（四条记录、
-名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter）。脚本行为
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（内置本地 agenthub 替身，覆盖漂移、
+`--force`、`--prune`、未记录、摘要篡改与 404 分支）。离线检查包括两份 registry JSON 解析和四份
+手册的格式守卫（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、
+无 front matter）。脚本行为
 由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的 dry-run 会打印
 两条 docker 命令并报告四份手册。
 

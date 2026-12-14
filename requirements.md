@@ -39,11 +39,16 @@
 通用约束：
 
 - **SK-1.5 格式**：首行 `# 中文标题（slug）`，无 YAML front matter；正文只有一个编号步骤列表，
-  8–10 步，每步不足 200 字；其余信息用表格。三处读取方式不可破坏：agenthub 用首个 `# ` 行当
-  标题、`数字.` 行当步骤；agent 用目录名当技能名、首个非空行当描述。
-- **SK-1.6 只读**：只允许 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
-  `neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）；不得派单、改配置、重启、
-  扩缩容、写知识或图谱、跑计算、重建索引。
+  8–10 步，每步不足 200 字；其余信息用表格。**唯一例外**：输出契约可附一个 fenced `json` 代码块
+  作为字段示例，不计入步骤、也不承载元信息；agenthub 的 `skillStepLine` 只认 `N.` / `-` 行，会
+  整段忽略代码块（真实 `/manual` 端点已逐字返回且步骤解析正常）。三处读取方式不可破坏：agenthub
+  用首个 `# ` 行当标题、`数字.` 行当步骤；agent 用目录名当技能名、首个非空行当描述。
+- **SK-1.6 只读**：七个只读工具 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
+  `neighbors`、`path`、`check_answerable` 对**四份手册共同适用**，且必须与各手册“允许工具”
+  表逐项一致。`check_answerable` 是通用图工具（`POST /v1/graph/answerability`，scope
+  `knowledge:read`），不限知识问答场景：fault-scoping 步骤 8 用它判定定界证据是否充分，
+  report-draft 步骤 8 用它校验条款与预填内容。不得派单、改配置、重启、扩缩容、写知识或图谱、
+  跑计算、重建索引。
 - **SK-1.7 可审计**：`ai_generated` 与 `requires_human_confirm` 恒为 true；推测必须显式标注；
   输出不含凭据、令牌、内网地址与个人隐私。
 
@@ -61,7 +66,7 @@
   | `repository` | `https://github.com/ariacompute/agentskill` |
   | `url` | `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`（目录） |
   | `tags` | 含 `skill`、`research`、技能名与需求编号 |
-  | `tools` | 与手册“允许工具”一致，只含只读工具 |
+  | `tools` | 与手册“允许工具”逐项一致：七项只读工具全列，只含只读工具；改动工具名/作用域必须与 agentmem 同一次改并同步本数组 |
   | `package` / `docs` | 仓库内相对路径，必须存在 |
 
 - **SK-2.3 源配置**：`registry/agenthub-source.json` 声明 `namespace` 与 `name` 均为 `agentskill`、
@@ -70,7 +75,9 @@
   `AGENTHUB_SKILL_SOURCE_NAME` 覆盖源名。
 - **SK-3.1 安装**：`install` 把 `skills/` 复制到
   `$AGENTHUB_FILES_DIR/<namespace>/skills`（容器内），使 `file://` 端点可读；重复执行必须幂等
-  （`mkdir -p` + 覆盖复制），并打印复制的手册数。
+  （`mkdir -p` + 覆盖复制），并打印复制的手册数。复制前必须校验载荷每条 `url` 都以
+  `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头；不一致直接报错退出（dry-run 同样校验），
+  不得让端点在 `pull` 阶段以 404 静默消失。
 - **SK-3.2 注册**：`register` 以 `namespace + name` 查找源；存在则 `PUT` 整体替换，不存在则 `POST`
   创建且必须返回 `201`。dry-run 只打印请求与 payload。
 - **SK-3.3 同步**：`sync` 要求源已注册（否则报错并提示先 `register --apply`）；`--apply` 时
@@ -98,9 +105,10 @@
   | 本地状态 | 动作 |
   | --- | --- |
   | 目录/`SKILL.md` 不存在 | `create` |
-  | 存在，本地 sha 等于上游 sha | `skip-unchanged` |
-  | 存在，本地 sha 等于 manifest 记录但上游已变 | `update` |
-  | 存在，本地 sha 与 manifest 记录不一致（手改），或 manifest 无记录 | 跳过（`skip-drift` / 未记录），`--force` 才覆盖 |
+  | 存在，manifest 无记录（即使本地 sha 等于上游 sha） | 跳过（`skip-unrecorded`），不写入 manifest；`--force` 才覆盖并记录 |
+  | 存在，manifest 记录 == 本地 sha == 上游 sha | `skip-unchanged` |
+  | 存在，本地 sha == manifest 记录且上游已变 | `update` |
+  | 存在，本地 sha 与 manifest 记录不一致（手改） | 跳过（`skip-drift`），`--force` 才覆盖 |
 
 - **SK-4.5 manifest**：目标目录的 `.agenthub-skills.json` 记录
   `{name: {resource_id, sha256}}`；只对 `create` / `update` 写入新记录。
@@ -174,3 +182,11 @@
 - AC-16 需要鉴权的子命令在无凭据时于 `ensure_auth` 处失败，并提示设置 `AGENTHUB_API_KEY` 或
   邮箱密码；失败后无 cookie 文件残留。
 - AC-17 篡改响应的 `sha256` 或 `bytes` 时该技能被跳过，目标目录不出现该文件。
+- AC-18 `AGENTHUB_FILES_DIR` 或 `--namespace` 与载荷 `url` 前缀不一致时，`install` 在复制前报错
+  退出（dry-run 同样报错），不生成指向 404 的记录。
+- AC-19 manifest 无记录但同名目录已存在（即使内容与上游一致）时默认 `skip-unrecorded`，不写入
+  manifest；`--force` 才覆盖并记录。
+
+自动化回归：`make verify` 运行 `tests/acceptance.sh`，用本地 agenthub 替身覆盖上述可离线断言；
+`.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。真实控制面的 `install --apply`
+docker 命令本体仍需按发现 9 在带 docker 的环境补测。

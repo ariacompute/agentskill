@@ -18,6 +18,17 @@ TARGET_AGENT="${AGENTHUB_SKILL_AGENT:-demo-agent}"
 AGENTHUB_CONTAINER="${AGENTHUB_CONTAINER:-agenticops-agenthub-1}"
 AGENT_CONTAINER="${AGENT_CONTAINER:-agenticops-agent-cloud-1}"
 AGENTHUB_FILES_DIR="${AGENTHUB_FILES_DIR:-/var/lib/agenthub/files}"
+# AGENT_SKILLS_DIR was renamed to AGENT_RSI_SKILLS_DIR. Honour the old name when
+# the new one is absent, but always warn: silent ignoring would send pull to the
+# default directory while the operator believed it was configured.
+if [ -n "${AGENT_SKILLS_DIR:-}" ]; then
+    if [ -n "${AGENT_RSI_SKILLS_DIR:-}" ]; then
+        printf 'warning: AGENT_SKILLS_DIR is deprecated and ignored because AGENT_RSI_SKILLS_DIR is set\n' >&2
+    else
+        printf 'warning: AGENT_SKILLS_DIR is deprecated; use AGENT_RSI_SKILLS_DIR (honouring its value now)\n' >&2
+        AGENT_RSI_SKILLS_DIR="$AGENT_SKILLS_DIR"
+    fi
+fi
 # The same variable the agent container resolves its shared catalog from, so pull
 # and the agent can never point at different directories.
 CONTAINER_SKILLS_DIR="${AGENT_RSI_SKILLS_DIR:-/app/.aria/skills}"
@@ -61,6 +72,8 @@ Credentials come from the environment, never from a flag:
 Environment overrides: AGENTHUB_URL, AGENTHUB_SKILL_NAMESPACE, AGENTHUB_SKILL_SOURCE_NAME,
 AGENTHUB_SKILL_AGENT, AGENTHUB_CONTAINER, AGENT_CONTAINER, AGENTHUB_FILES_DIR,
 AGENT_RSI_SKILLS_DIR, AGENTSKILL_SKILLS_DIR.
+AGENT_SKILLS_DIR is a deprecated alias of AGENT_RSI_SKILLS_DIR: it is honoured with a
+warning when the new variable is unset, and ignored with a warning when both are set.
 EOF
 }
 
@@ -207,9 +220,30 @@ list_resources() {
     rm -f "$dest.page.json"
 }
 
+# The file:// URLs baked into the payload must point at the directory install
+# actually fills. If they diverge, sync imports dead endpoints and pull silently
+# skips every manual, so fail loudly before copying anything.
+check_payload_url_consistency() {
+    local expected="file://${AGENTHUB_FILES_DIR%/}/$NAMESPACE/skills/"
+    [ -f "$REGISTRY_FILE" ] || die "missing $REGISTRY_FILE"
+    local bad
+    bad=$(python3 - "$REGISTRY_FILE" "$expected" <<'PY'
+import json, sys
+path, expected = sys.argv[1], sys.argv[2]
+skills = json.load(open(path, encoding="utf-8")).get("skills") or []
+print(",".join(str(s.get("name", "?")) for s in skills
+               if not str(s.get("url", "")).startswith(expected)))
+PY
+) || die "cannot parse $REGISTRY_FILE"
+    if [ -n "$bad" ]; then
+        die "registry/skills.json url(s) for [$bad] do not start with '$expected'; install would populate a different directory and /manual would 404. Align AGENTHUB_FILES_DIR / --namespace with the payload, or update the payload urls."
+    fi
+}
+
 cmd_install() {
     local dest="$AGENTHUB_FILES_DIR/$NAMESPACE/skills"
     [ -d "$REPO_DIR/skills" ] || die "no skills/ directory in $REPO_DIR"
+    check_payload_url_consistency
     run docker exec "$AGENTHUB_CONTAINER" mkdir -p "$dest"
     run docker cp "$REPO_DIR/skills/." "$AGENTHUB_CONTAINER:$dest/"
     note "installs $(find "$REPO_DIR/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ') manuals into $AGENTHUB_CONTAINER:$dest"
@@ -390,13 +424,18 @@ PY
             action="create"
         else
             local actual
-            actual=$(skill_file_sha "$name")
-            if [ -n "$actual" ] && [ "$actual" = "$sha" ]; then
+            actual=$(skill_file_sha "$name" || true)
+            # The manifest decides ownership. An existing directory it never
+            # recorded is not ours to adopt, even when its bytes happen to match
+            # upstream: skip it and require --force. Testing the manifest first
+            # is what makes this branch reachable; with --force the directory is
+            # adopted into the manifest via "update".
+            if [ -z "$recorded" ] && [ "$FORCE" -ne 1 ]; then
+                action="skip-unrecorded"
+            elif [ -n "$actual" ] && [ "$actual" = "$sha" ] && [ "$actual" = "$recorded" ]; then
                 action="skip-unchanged"
             elif [ -n "$actual" ] && [ "$actual" != "$recorded" ] && [ "$FORCE" -ne 1 ]; then
                 action="skip-drift"
-            elif [ -z "$recorded" ] && [ "$FORCE" -ne 1 ]; then
-                action="skip-unrecorded"
             else
                 action="update"
             fi

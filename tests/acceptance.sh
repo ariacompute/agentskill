@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# Self-contained acceptance suite for agentskill. No docker and no live agenthub
+# are needed: a local mock serves the endpoints the sync script calls, and pull
+# runs against a host directory selected with --via host.
+set -euo pipefail
+
+# The mock is reached over loopback. A 127.* no_proxy entry is not understood
+# by curl, so make every request in this suite bypass any ambient proxy.
+export no_proxy='*' NO_PROXY='*'
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="$ROOT/scripts/agenthub-skill-source.sh"
+TMP="$(mktemp -d)"
+SERVER_PID=""
+HUB=""
+DEST="$TMP/dest"
+pass=0
+fail=0
+
+ok()  { printf 'ok   %s\n' "$1"; pass=$((pass + 1)); }
+bad() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
+expect_contains() {
+    if grep -qF -- "$2" "$1"; then ok "$3"; else bad "$3 (missing: $2)"; fi
+}
+expect_absent() {
+    if grep -qF -- "$2" "$1"; then bad "$3 (unexpected: $2)"; else ok "$3"; fi
+}
+cleanup() {
+    if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+run_hub() {
+    AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$DEST" \
+        "$SCRIPT" "$@"
+}
+set_state() {
+    python3 - "$TMP/state.json" "$@" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path, encoding="utf-8"))
+for item in sys.argv[2:]:
+    key, value = item.split("=", 1)
+    state[key] = json.loads(value)
+json.dump(state, open(path, "w", encoding="utf-8"))
+PY
+}
+manifest_has() {
+    python3 - "$DEST/.agenthub-skills.json" "$1" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8")) or {}
+raise SystemExit(0 if sys.argv[2] in manifest else 1)
+PY
+}
+
+# --- AC-1 .. AC-5: offline gates -------------------------------------------
+if bash -n "$SCRIPT"; then ok "AC-1 bash -n"; else bad "AC-1 bash -n"; fi
+if "$SCRIPT" --help >"$TMP/help" 2>&1; then ok "AC-5 --help"; else bad "AC-5 --help"; fi
+if "$SCRIPT" >/dev/null 2>&1; then bad "AC-5 no subcommand"; else ok "AC-5 no subcommand"; fi
+if "$SCRIPT" --bogus >/dev/null 2>&1; then bad "AC-5 unknown argument"; else ok "AC-5 unknown argument"; fi
+
+if python3 - "$ROOT" <<'PY'
+import json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+reg = json.loads((root / "registry/skills.json").read_text(encoding="utf-8"))
+json.loads((root / "registry/agenthub-source.json").read_text(encoding="utf-8"))
+assert len(reg["skills"]) == 4
+assert len({s["name"] for s in reg["skills"]}) == 4
+expected = {"search_terms", "graph_retrieve", "read_knowledge", "query",
+            "neighbors", "path", "check_answerable"}
+for s in reg["skills"]:
+    package = root / s["package"]
+    docs = root / s["docs"]
+    assert package.is_dir() and package.name == s["name"], s["name"]
+    raw = docs.read_bytes()
+    text = raw.decode("utf-8")
+    lines = text.splitlines()
+    assert not text.startswith("---"), s["name"]
+    assert re.fullmatch(r"# .+（" + re.escape(s["name"]) + r"）", lines[0]), s["name"]
+    steps = [l for l in lines if re.match(r"^\d+\. ", l)]
+    assert 8 <= len(steps) <= 10, (s["name"], len(steps))
+    assert all(len(l) < 200 for l in steps), s["name"]
+    assert len(raw) <= 256 << 10, s["name"]
+    assert s["url"].endswith("/skills/" + s["name"]), s["name"]
+    assert set(s["tools"]) == expected, s["name"]
+    row = next(l for l in lines if l.startswith("| 允许工具 |"))
+    assert set(re.findall(r"`([^`]+)`", row)) == expected, s["name"]
+    assert text.count("```json") == 1, s["name"]
+PY
+then ok "AC-2..AC-4 registry + manual format + tool whitelist"; else bad "AC-2..AC-4 registry + manual format + tool whitelist"; fi
+
+# --- finding 4 / 3: guards and deprecation ---------------------------------
+if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" install >"$TMP/guard" 2>&1; then
+    bad "AC-18 URL prefix mismatch rejected"
+else
+    expect_contains "$TMP/guard" "do not start with" "AC-18 URL prefix mismatch rejected"
+fi
+if AGENT_SKILLS_DIR=/legacy "$SCRIPT" install >"$TMP/deprecated" 2>&1; then
+    expect_contains "$TMP/deprecated" "deprecated" "AGENT_SKILLS_DIR warns and is honoured"
+else
+    bad "AGENT_SKILLS_DIR warns and is honoured"
+fi
+if AGENT_SKILLS_DIR=/legacy AGENT_RSI_SKILLS_DIR=/current "$SCRIPT" install >"$TMP/deprecated2" 2>&1; then
+    expect_contains "$TMP/deprecated2" "ignored" "deprecated alias ignored when new var is set"
+else
+    bad "deprecated alias ignored when new var is set"
+fi
+
+# --- local mock of the agenthub control plane ------------------------------
+PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+HUB="http://127.0.0.1:$PORT"
+printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[]}' >"$TMP/state.json"
+cat >"$TMP/mock.py" <<'PY'
+import hashlib, http.server, json, os, sys, urllib.parse
+root, state_path, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+def state():
+    return json.load(open(state_path, encoding="utf-8"))
+
+def save(value):
+    json.dump(value, open(state_path, "w", encoding="utf-8"))
+
+def skill_rows():
+    st = state()
+    removed = set(st.get("removed", []))
+    rows = []
+    for name in sorted(os.listdir(os.path.join(root, "skills"))):
+        path = os.path.join(root, "skills", name, "SKILL.md")
+        if not os.path.isfile(path) or name in removed:
+            continue
+        raw = open(path, "rb").read()
+        rows.append({"name": name, "id": "skill-" + name, "version": "1.0.0",
+                     "content": raw.decode("utf-8"), "bytes": len(raw),
+                     "sha256": hashlib.sha256(raw).hexdigest()})
+    return rows
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(u.query)
+        path = u.path
+        st = state()
+        if path == "/api/resources":
+            kind = (query.get("kind") or [""])[0]
+            if kind == "skill":
+                rows = skill_rows()
+                self.send_json(200, {"resources": [
+                    {"name": r["name"], "id": r["id"], "version": r["version"]}
+                    for r in rows], "total": len(rows)})
+            elif kind == "agent":
+                self.send_json(200, {"resources": [
+                    {"name": "demo-agent", "id": "agent-1", "version": "1"}], "total": 1})
+            else:
+                self.send_json(200, {"resources": [], "total": 0})
+            return
+        if path == "/api/resources/agent-1":
+            self.send_json(200, {"name": "demo-agent", "kind_config": {
+                "agent": {"skills": st.get("agent_skills", [])}}})
+            return
+        if path.startswith("/api/resources/") and path.endswith("/manual"):
+            rid = path.split("/")[3]
+            row = next((r for r in skill_rows() if r["id"] == rid), None)
+            if row is None or row["name"] in st.get("missing_manual", []):
+                self.send_json(404, {"error": "no manual"})
+                return
+            body = {"resource_id": rid, "name": row["name"], "version": row["version"],
+                    "title": row["content"].splitlines()[0], "content": row["content"],
+                    "bytes": row["bytes"], "sha256": row["sha256"]}
+            if row["name"] == st.get("tamper_sha"):
+                body["sha256"] = "0" * 64
+            self.send_json(200, body)
+            return
+        if path == "/api/registry-sources":
+            self.send_json(200, {"sources": st.get("sources", [])})
+            return
+        self.send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        st = state()
+        if path == "/api/registry-sources":
+            sources = st.get("sources", [])
+            src = {"id": "src-%d" % (len(sources) + 1),
+                   "namespace": "agentskill", "name": "agentskill"}
+            st["sources"] = sources + [src]
+            save(st)
+            self.send_json(201, src)
+            return
+        if path.endswith("/sync"):
+            self.send_json(200, {"status": "completed", "imported": 4,
+                                 "updated": 0, "skipped": 0, "total": 4})
+            return
+        self.send_json(404, {"error": "not found"})
+
+    def do_PUT(self):
+        path = urllib.parse.urlparse(self.path).path
+        st = state()
+        if path.startswith("/api/registry-sources/"):
+            self.send_json(200, {"id": path.rsplit("/", 1)[1]})
+            return
+        if path.startswith("/api/resources/"):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            cfg = body.get("kind_config") or {}
+            st["agent_skills"] = (cfg.get("agent") or {}).get("skills") or []
+            save(st)
+            self.send_json(200, {"name": "demo-agent"})
+            return
+        self.send_json(404, {"error": "not found"})
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PY
+python3 "$TMP/mock.py" "$ROOT" "$TMP/state.json" "$PORT" >"$TMP/server.log" 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+    if curl -sf "$HUB/api/registry-sources?namespace=agentskill" >/dev/null 2>&1; then break; fi
+    sleep 0.1
+done
+
+# --- AC-6 .. AC-9, AC-11: dry-run and registration -------------------------
+if run_hub install >"$TMP/dry-install" 2>&1; then
+    expect_contains "$TMP/dry-install" "[dry-run] docker cp" "AC-6 install dry-run"
+else
+    bad "AC-6 install dry-run"
+fi
+if run_hub register >"$TMP/dry-register" 2>&1; then
+    expect_contains "$TMP/dry-register" "[dry-run] POST" "AC-7 register dry-run"
+else
+    bad "AC-7 register dry-run"
+fi
+if run_hub sync >"$TMP/sync-unregistered" 2>&1; then
+    bad "AC-7 sync refuses unregistered source"
+else
+    expect_contains "$TMP/sync-unregistered" "register --apply first" "AC-7 sync refuses unregistered source"
+fi
+if run_hub register --apply >"$TMP/register" 2>&1; then ok "AC-11 register created"; else bad "AC-11 register created"; fi
+if run_hub sync >"$TMP/dry-sync" 2>&1; then
+    expect_contains "$TMP/dry-sync" "[dry-run] POST" "AC-7 sync dry-run"
+else
+    bad "AC-7 sync dry-run"
+fi
+if run_hub register --apply >"$TMP/register2" 2>&1; then
+    expect_contains "$TMP/register2" "PUT replaces" "AC-11 repeated register updates"
+else
+    bad "AC-11 repeated register updates"
+fi
+if run_hub sync --apply >"$TMP/sync" 2>&1; then
+    expect_contains "$TMP/sync" "imported=4" "AC-11 sync reports totals"
+else
+    bad "AC-11 sync reports totals"
+fi
+if run_hub bind-example >"$TMP/dry-bind" 2>&1; then
+    expect_contains "$TMP/dry-bind" "[dry-run] payload printed above" "AC-9 bind-example dry-run"
+else
+    bad "AC-9 bind-example dry-run"
+fi
+
+# --- AC-8, AC-12, AC-17: pull, byte fidelity, tamper -----------------------
+if run_hub pull --via host >"$TMP/dry-pull" 2>&1; then
+    expect_contains "$TMP/dry-pull" "would write 4 skill(s)" "AC-8 pull dry-run"
+else
+    bad "AC-8 pull dry-run"
+fi
+if [ -d "$DEST" ]; then bad "AC-8 dry-run created no files"; else ok "AC-8 dry-run created no files"; fi
+
+if run_hub pull --via host --apply >"$TMP/pull1" 2>&1; then ok "AC-12 initial pull"; else bad "AC-12 initial pull"; fi
+for name in fault-scoping joint-diagnosis report-draft knowledge-qa; do
+    if cmp -s "$DEST/$name/SKILL.md" "$ROOT/skills/$name/SKILL.md"; then
+        ok "AC-12 $name byte-for-byte"
+    else
+        bad "AC-12 $name byte-for-byte"
+    fi
+done
+if python3 - "$DEST/.agenthub-skills.json" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+assert len(manifest) == 4, manifest
+PY
+then ok "AC-12 manifest has four records"; else bad "AC-12 manifest has four records"; fi
+if python3 - "$DEST" <<'PY'
+import os, sys
+dest = sys.argv[1]
+assert oct(os.stat(dest).st_mode & 0o777) == "0o755"
+for name in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa"):
+    assert oct(os.stat(os.path.join(dest, name)).st_mode & 0o777) == "0o755"
+    assert oct(os.stat(os.path.join(dest, name, "SKILL.md")).st_mode & 0o777) == "0o644"
+assert oct(os.stat(os.path.join(dest, ".agenthub-skills.json")).st_mode & 0o777) == "0o644"
+PY
+then ok "AC-12 permissions 0755/0644"; else bad "AC-12 permissions 0755/0644"; fi
+
+if run_hub pull --via host --apply >"$TMP/pull2" 2>&1; then
+    expect_contains "$TMP/pull2" "no skill changed" "AC-12 second pull is idempotent"
+else
+    bad "AC-12 second pull is idempotent"
+fi
+
+set_state 'tamper_sha="fault-scoping"'
+before="$(sha256sum "$DEST/fault-scoping/SKILL.md" | awk '{print $1}')"
+if run_hub pull --via host --apply >"$TMP/tamper" 2>&1; then
+    expect_contains "$TMP/tamper" "skip fault-scoping: response failed validation" "AC-17 tampered sha256 skipped"
+else
+    bad "AC-17 tampered sha256 skipped"
+fi
+after="$(sha256sum "$DEST/fault-scoping/SKILL.md" | awk '{print $1}')"
+if [ "$before" = "$after" ]; then ok "AC-17 tampered copy left intact"; else bad "AC-17 tampered copy left intact"; fi
+set_state 'tamper_sha=""'
+
+# --- AC-13 / AC-19: drift, force, unrecorded --------------------------------
+printf '\n<!-- local edit -->\n' >>"$DEST/joint-diagnosis/SKILL.md"
+if run_hub pull --via host --apply >"$TMP/drift" 2>&1; then
+    expect_contains "$TMP/drift" "skip joint-diagnosis: local bytes differ from the manifest" "AC-13 drift skipped"
+else
+    bad "AC-13 drift skipped"
+fi
+if run_hub pull --via host --apply --force >"$TMP/force" 2>&1; then
+    if cmp -s "$DEST/joint-diagnosis/SKILL.md" "$ROOT/skills/joint-diagnosis/SKILL.md"; then
+        ok "AC-13 --force restores upstream bytes"
+    else
+        bad "AC-13 --force restores upstream bytes"
+    fi
+else
+    bad "AC-13 --force restores upstream bytes"
+fi
+
+python3 - "$DEST/.agenthub-skills.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+manifest = json.load(open(path, encoding="utf-8"))
+manifest.pop("report-draft", None)
+json.dump(manifest, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2, sort_keys=True)
+PY
+if run_hub pull --via host --apply >"$TMP/unrecorded" 2>&1; then
+    expect_contains "$TMP/unrecorded" "skip report-draft: an unrecorded directory already exists" "AC-19 unrecorded reachable"
+else
+    bad "AC-19 unrecorded reachable"
+fi
+if manifest_has report-draft; then bad "AC-19 unrecorded not adopted silently"; else ok "AC-19 unrecorded not adopted silently"; fi
+if run_hub pull --via host --apply --force >"$TMP/adopt" 2>&1; then
+    if manifest_has report-draft; then ok "AC-19 --force adopts into manifest"; else bad "AC-19 --force adopts into manifest"; fi
+else
+    bad "AC-19 --force adopts into manifest"
+fi
+
+# --- AC-14 / AC-17: prune and 404 ------------------------------------------
+mkdir -p "$DEST/stray"
+printf '# 手工目录\n' >"$DEST/stray/SKILL.md"
+set_state 'removed=["knowledge-qa"]'
+if run_hub pull --via host --apply --prune >"$TMP/prune" 2>&1; then
+    expect_contains "$TMP/prune" "prune knowledge-qa" "AC-14 prune reports stale record"
+else
+    bad "AC-14 prune reports stale record"
+fi
+if [ ! -e "$DEST/knowledge-qa" ]; then ok "AC-14 stale directory removed"; else bad "AC-14 stale directory removed"; fi
+if [ -f "$DEST/stray/SKILL.md" ]; then ok "AC-14 unrecorded directory survives"; else bad "AC-14 unrecorded directory survives"; fi
+set_state 'removed=[]'
+
+set_state 'missing_manual=["fault-scoping"]'
+if run_hub pull --via host --apply >"$TMP/404" 2>&1; then
+    expect_contains "$TMP/404" "skip fault-scoping: manual HTTP 404" "AC-17 missing manual skipped"
+else
+    bad "AC-17 missing manual skipped"
+fi
+set_state 'missing_manual=[]'
+
+# --- AC-15: binding --------------------------------------------------------
+if run_hub bind-example --apply >"$TMP/bind" 2>&1; then
+    expect_contains "$TMP/bind" "agent demo-agent updated" "AC-15 bind applied"
+else
+    bad "AC-15 bind applied"
+fi
+if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
+assert len(ids) == 4 and len(set(ids)) == 4, ids
+PY
+then ok "AC-15 four distinct skill ids bound"; else bad "AC-15 four distinct skill ids bound"; fi
+if run_hub bind-example --apply >"$TMP/bind2" 2>&1; then
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
+assert len(ids) == 4, ids
+PY
+    then ok "AC-15 repeated bind has no duplicates"; else bad "AC-15 repeated bind has no duplicates"; fi
+else
+    bad "AC-15 repeated bind has no duplicates"
+fi
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

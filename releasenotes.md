@@ -31,7 +31,8 @@ The repository contains no server, agent runtime, model call or database code.
 
 Every manual is a single `SKILL.md` with a `# 中文标题（slug）` first line, no YAML
 front matter, one numbered step list of 8–10 steps under 200 characters each, and
-tables for metadata, confidence and safety rules. Those three shapes are read by
+tables for metadata, confidence and safety rules, plus one fenced `json` output example that is
+ignored by the step parser. Those three shapes are read by
 different consumers — agenthub takes the first `# ` line as the title and
 numbered lines as steps; the agent takes the directory name as the skill name and
 the first non-empty line as the description — so they are treated as a format
@@ -68,6 +69,7 @@ downloads and validates each manual. Nothing is written without `--apply`.
 | `--prune` | delete directories recorded in the manifest that the source no longer lists |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | container names for install and pull |
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
+| `AGENT_SKILLS_DIR` (deprecated) | old alias of `AGENT_RSI_SKILLS_DIR`; honoured with a warning when the new variable is unset, warned and ignored when both are set |
 
 Credentials come only from the environment: `AGENTHUB_API_KEY` is used as a
 bearer token when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are
@@ -102,11 +104,11 @@ owned by another user cannot cause `EACCES` on the usual path.
 
 ## 6. Security
 
-- Skills are read-only by construction: the allowed tools are `search_terms`,
-  `graph_retrieve`, `read_knowledge`, `query`, `neighbors` and `path`
-  (`knowledge-qa` also allows `check_answerable`). No dispatch, configuration
-  change, restart, scaling, knowledge or graph write, computation or index
-  rebuild.
+- Skills are read-only by construction: the seven allowed tools — `search_terms`,
+  `graph_retrieve`, `read_knowledge`, `query`, `neighbors`, `path` and
+  `check_answerable` — apply to all four manuals and match the `tools` array in
+  `registry/skills.json`. No dispatch, configuration change, restart, scaling,
+  knowledge or graph write, computation or index rebuild.
 - `ai_generated` and `requires_human_confirm` are always true; low-confidence
   findings are handed to a human.
 - Outputs carry no credentials, tokens, internal addresses or personal data.
@@ -134,8 +136,11 @@ measured digests and open items.
 
 ## 9. Verification
 
-Offline checks pass on this release: `bash -n` on the script, JSON parsing of
-both registry files, and the format guard over the four manuals (four records,
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh`, a
+self-contained mock-agenthub suite covering offline checks and the pull branches
+(drift, `--force`, `--prune`, unrecorded, tampered digests, 404). Offline checks
+include JSON parsing of both registry files and the format guard over the four
+manuals (four records,
 unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
 no front matter). Script behaviour is pinned by `--help` (exit 0), no subcommand
 (exit 2) and an unknown argument (exit 1); `install` in dry-run prints the two

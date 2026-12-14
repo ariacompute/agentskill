@@ -37,7 +37,8 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 
 `registry/skills.json` 的 `url` 必须等于安装目标
 `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`；`package` 与 `docs` 必须是仓库内真实
-存在的相对路径。
+存在的相对路径。`install` 在复制前校验 `url` 前缀与 `$AGENTHUB_FILES_DIR/$NAMESPACE/skills` 一致，
+覆盖 `--namespace` / `AGENTHUB_FILES_DIR` 时必须同步改载荷，否则直接报错退出。
 
 ## 硬约束
 
@@ -48,14 +49,17 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 2. **正文只有一个编号步骤列表**：`1.` … `N.`，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，
    否则 agenthub 的步骤解析与 agent 的阅读顺序会不一致。
 3. **其余信息写成表格**：元信息、置信度与降级、安全红线都用 `| 项 | 内容 |`，不用长段散文。
+   唯一例外是输出契约的一个 fenced `json` 示例块：它不计入步骤，agenthub 的 `skillStepLine`
+   只认 `N.` / `-` 行，代码块会被整段忽略。
 
 目录名就是技能名。改 slug 必须同步改 `registry/skills.json` 的 `name` / `url` / `package` /
 `docs`，否则 `pull` 写入的目录与记录对不上。
 
 ### 技能是只读的
 
-- 允许工具只列 `search_terms` / `graph_retrieve` / `read_knowledge` / `query` / `neighbors` /
-  `path`；`knowledge-qa` 另有 `check_answerable`。
+- 允许工具固定为七个：`search_terms` / `graph_retrieve` / `read_knowledge` / `query` /
+  `neighbors` / `path` / `check_answerable`，四份手册一致；`registry/skills.json` 的 `tools`
+  必须逐项对齐手册“允许工具”表。改工具名或作用域须与 agentmem 同一次改。
 - 不得派单、改配置、重启、扩缩容、写知识或图谱、跑计算、重建索引；`ai_generated` 与
   `requires_human_confirm` 恒为 true，低置信度统一转人工。
 - 输出不得含凭据、令牌、内网地址与个人隐私。
@@ -69,8 +73,10 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
   `AGENTHUB_PASSWORD` 登录，cookie 放 `mktemp` 文件并在 `trap` 里退出即删。
 - 写盘前必须校验：slug 匹配 `^[a-z0-9][a-z0-9-]*$`；正文以 `# ` 开头；UTF-8 ≤ 256 KiB；
   `sha256` 与响应一致；`bytes` 若给出也必须一致。
-- `pull` 的覆盖规则：本地字节与 manifest 记录一致才视为“上游更新可写”；本地漂移或未记录的同名
-  目录一律跳过，只有 `--force` 才覆盖；`--prune` 只删 manifest 里记录、且上游已不再列出的目录。
+- `pull` 的覆盖规则：先按 manifest 判定归属——无记录的已存在目录一律 `skip-unrecorded`（即使与
+  上游逐字节相同，也不会被纳入 manifest），本地漂移走 `skip-drift`，两者都只有 `--force` 才覆盖；
+  有记录且本地与上游一致为 `skip-unchanged`，有记录且上游已变为 `update`；`--prune` 只删 manifest
+  里记录、且上游已不再列出的目录。
 - **目标目录归 `pull` 独占管理**：由 manifest 记录的技能目录与 `.agenthub-skills.json` 只由
   `pull` 写，对 agent 只读。不要手改——手改会被 sha 漂移检测识别并默认跳过，`--force` 只用于按
   上游恢复，不是编辑通道。改内容请改上游 `skills/` 后重新 `pull`；新增技能建并列目录，不覆盖
@@ -102,11 +108,15 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 
 `--via host` 写 `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）；容器侧落点由
 `$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）决定，与 agent 读取共享目录的变量同名，两侧
-不会指向不同目录。权限不足时改用默认的容器方式，而不是 `chown` 宿主机目录。
+不会指向不同目录。旧名 `AGENT_SKILLS_DIR` 已弃用：仅在新变量未设置时被兼容读取并告警；两者都
+设置时旧名被忽略并告警，不会静默落到默认目录。权限不足时改用默认的容器方式，而不是 `chown`
+宿主机目录。
 
 ## 验证
 
-仓库没有自动化测试套件。改动后至少跑完下面四项（全部离线）：
+改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`）。验收脚本内置本地 agenthub 替身，
+无需 docker 或 live 服务即可覆盖离线门禁与 pull 的创建/幂等/摘要篡改/漂移/`--force`/`--prune`/
+未记录/404 分支；CI（`.github/workflows/ci.yml`）在 push 与 PR 上跑同一条命令。手工离线检查：
 
 ```bash
 bash -n scripts/agenthub-skill-source.sh

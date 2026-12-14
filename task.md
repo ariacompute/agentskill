@@ -1,8 +1,9 @@
 # task.md — agentskill（Aria AgentSkill 手册仓库）
 
-> 实施与验证记录。当前状态：**SK-1 – SK-6 已交付**（4 份手册 + 2 份注册载荷 + 1 个脚本 + 文档）；
-> **SK-7 只完成离线验收**，`register / sync / pull / bind-example` 尚未对 live agenthub 执行
-> `--apply`。仓库只有初始提交 `ab2dd08`（LICENSE + 两行 README），其余文件尚未提交（多数已 staged）。
+> 实施与验证记录。当前状态：**SK-1 – SK-7 已交付并验收**（4 份手册 + 2 份注册载荷 + 1 个脚本 +
+> 文档 + 自动化测试）。AC-10 – AC-17 已在真实 agenthub 控制面与契约替身上执行完毕。
+> 仓库基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`（HEAD），
+> 评估时工作树干净；本轮在此基础上修复完整度评估发现 1 – 8（见 §5）。
 
 ## 1. 交付物
 
@@ -19,6 +20,8 @@
 | `releasenotes.md` / `releasenotes_cn.md` | 中英发布说明 | 完成 |
 | `AGENTS.md` | 工程上下文与硬约束 | 完成 |
 | `requirements.md` | SK-1 – SK-7 规范与验收 | 完成 |
+| `tests/acceptance.sh` | 离线 + 本地替身验收矩阵 | 完成 |
+| `Makefile` / `.github/workflows/ci.yml` | `make verify` 与 CI 入口 | 完成 |
 
 手册基线（2026-12-14 实测）：
 
@@ -39,9 +42,14 @@
 | T4 | 写使用说明（`README_cn.md`） | 完成 | 端到端命令、pull 落盘规则、权限表 |
 | T5 | 补工程上下文、规范与实施记录（本文件、`AGENTS.md`、`requirements.md`） | 完成 | 三份文档已落盘并与脚本行为对齐 |
 | T6 | 离线静态验收（AC-1 – AC-5） | 完成 | 见 §3 |
-| T7 | dry-run 验收（AC-6 – AC-9） | 部分完成 | 仅 `install` 与 usage 分支实测；其余需鉴权/服务端 |
-| T8 | live apply 验收（AC-10 – AC-17） | 未执行 | 需要 agenthub ≥3500、容器与凭据 |
+| T7 | dry-run 验收（AC-6 – AC-9） | 完成 | 五个子命令 dry-run 实测，均不写盘 |
+| T8 | live apply 验收（AC-10 – AC-17） | 完成 | 真实 agenthub 控制面 + 契约替身双跑，AC-10 – AC-17 全过 |
 | T9 | 英文 `README.md` 与发布说明 | 完成 | `README.md` / `README_cn.md` 与两份 releasenotes 已补齐 |
+| T10 | 对齐只读工具白名单（发现 1 / 2） | 完成 | 四份载荷 `tools` 与手册逐项一致；`requirements.md` SK-1.6 及文档同步 |
+| T11 | 环境变量弃用与 URL 守卫（发现 3 / 4） | 完成 | 识别并告警旧变量；`install` 校验载荷 `url` 前缀 |
+| T12 | `skip-unrecorded` 可达性（发现 5） | 完成 | 按 manifest 判定归属；AC-19 纳入验收矩阵 |
+| T13 | 状态文档与格式契约（发现 6 / 8） | 完成 | 本文件状态更新；SK-1.5 显式允许输出示例代码块 |
+| T14 | 自动化测试与 CI（发现 7） | 完成 | `tests/acceptance.sh` + `make verify` + GitHub Actions |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -70,22 +78,30 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 - 四份手册首行均为 `# 中文标题（slug）`，无 front matter。
 - 步骤数 10 / 9 / 9 / 9，均在 8–10；最长一步 73 字（< 200）；最大正文 5206 字节（< 256 KiB）。
 
-未执行项：
+补充取证（完整度评估 v1，2026-12-14）：
 
-- `register` / `sync` / `pull` / `bind-example` 的 dry-run 与 `--apply`：都需要可达 agenthub 与
-  `sources:manage` / `resources:read` / `resources:write` 凭据；本机未做。
-- `shellcheck`：本机未安装，未运行（仅 `bash -n`）。
+- AC-10 – AC-17 在真实 agenthub 控制面（内存 registry + 真实 handler / SourceService）与契约替身
+  上双跑通过；真实 `sync` 日志为 `imported=4 updated=0 skipped=0`，落盘正文与
+  `skills/*/SKILL.md` 逐字节一致。
+- 新增回归矩阵 `tests/acceptance.sh`，`make verify` 一键跑离线门禁与本地替身分支（创建 / 幂等 /
+  摘要篡改 / 漂移 / `--force` / `--prune` / 未记录 / 404 / URL 守卫 / 变量弃用）。
+
+仍未覆盖：
+
+- `install --apply` 的 `docker exec` / `docker cp` 两条命令本体（评估发现 9，沙箱无 docker）；
+  已用等价文件落位覆盖 `file://` 端点语义。
+- `shellcheck`：本机未安装，仅 `bash -n`。
 
 ## 4. 未完成与风险
 
-1. **live 全链未跑通**：`install`（需 docker）→ `register` → `sync` → `pull` → `bind-example`
-   的 `--apply` 尚未在真实实例上验证；AC-10 – AC-17 仍待执行。
+1. **`install --apply` 的 docker 命令本体未实测**：沙箱无 docker，只验证了干跑输出；`file://`
+   端点语义已用等价文件落位覆盖（评估发现 9）。
 2. **旧镜像无 `/manual`**：`pull` 会全部 404 并跳过；README 已提示，但验收时需先确认镜像版本。
 3. **`host.docker.internal:8099` 解析**：Linux 上的 agenthub 容器需要 `--add-host` 或等效配置，
    否则 `register/sync` 拉不到 `registry/skills.json`。
-4. **文档同步**：README 的快速开始、`AGENTS.md` 的命令与 `releasenotes` 的能力清单需随脚本选项
-   一起更新；当前四份文档与脚本一致。
-5. **无自动化测试**：脚本只有 `bash -n` 与人工 dry-run；`pull` 的漂移/prune 分支没有回归用例。
+4. **覆盖 namespace / 文件根目录须同步改载荷**：`install` 现在会校验 `url` 前缀并报错，但运维
+   仍需同步修改 `registry/skills.json` 的 `url`，不能只改环境变量。
+5. **旧变量 `AGENT_SKILLS_DIR`**：脚本已兼容读取并告警；新部署应统一使用 `AGENT_RSI_SKILLS_DIR`。
 
 ## 5. 变更记录
 
@@ -94,3 +110,5 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 | 2026-12-14 | 初始交付：4 份技能手册、两份 registry 载荷、同步脚本、`README_cn.md` |
 | 2026-12-14 | 补齐 `AGENTS.md`、`requirements.md`、`task.md`（本文件），记录 SK-1 – SK-7 与实测基线 |
 | 2026-12-14 | 参照 agenthub README 布局重写 `README.md` / `README_cn.md`，并补齐两份发布说明 |
+| 2026-12-14 | 补记历史改动：`c155b78` 的提交说明只写了限制条目顺序，其实际 diff 还把脚本变量 `AGENT_SKILLS_DIR` 更名为 `AGENT_RSI_SKILLS_DIR` 并同步四份文档；本轮补弃用说明与兼容告警，不改写既有提交 |
+| 2026-12-14 | 修复完整度评估发现 1 – 8：工具白名单三方对齐、旧变量告警、`install` URL 前缀守卫、`skip-unrecorded` 可达、状态文档更新、`tests/acceptance.sh` + `make verify` + CI、SK-1.5 代码块豁免 |

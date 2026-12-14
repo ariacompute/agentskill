@@ -111,6 +111,9 @@
   （默认 `~/.ariacompute/skills`）。权限固定为目录 `0755`、文件 `0644`。
 - **SK-4.8 汇总**：dry-run 打印 `would write N skill(s) and prune M via <via>`；`--apply` 打印实际
   写入数与落点。
+- **SK-4.9 目录所有权与只读契约**：`pull` 写入的技能目录与 `.agenthub-skills.json` 归 `pull`
+  独占管理，对 agent 只读；不得手改。手改由 `sha256` 漂移检测识别并默认跳过，`--force` 仅用于
+  按上游恢复，不是编辑通道；新增技能必须建并列目录或走上游，不得改写已下发的目录。
 
 ## 5. 绑定示例（SK-5）
 

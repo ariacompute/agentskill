@@ -71,6 +71,10 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
   `sha256` 与响应一致；`bytes` 若给出也必须一致。
 - `pull` 的覆盖规则：本地字节与 manifest 记录一致才视为“上游更新可写”；本地漂移或未记录的同名
   目录一律跳过，只有 `--force` 才覆盖；`--prune` 只删 manifest 里记录、且上游已不再列出的目录。
+- **目标目录归 `pull` 独占管理**：由 manifest 记录的技能目录与 `.agenthub-skills.json` 只由
+  `pull` 写，对 agent 只读。不要手改——手改会被 sha 漂移检测识别并默认跳过，`--force` 只用于按
+  上游恢复，不是编辑通道。改内容请改上游 `skills/` 后重新 `pull`；新增技能建并列目录，不覆盖
+  已下发的目录。
 - 文件权限固定：目录 `0755`，`SKILL.md` 与 `.agenthub-skills.json` 都是 `0644`。
 
 ### 权限

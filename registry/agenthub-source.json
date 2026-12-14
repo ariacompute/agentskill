@@ -1,0 +1,9 @@
+{
+  "namespace": "agentskill",
+  "kind": "skill",
+  "name": "agentskill",
+  "url": "http://host.docker.internal:8099/registry/skills.json",
+  "auth_scheme": "none",
+  "enabled": true,
+  "fixture": false
+}

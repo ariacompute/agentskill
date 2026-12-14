@@ -1,0 +1,120 @@
+# agentskill 发布说明
+
+## 一、平台总览
+
+agentskill 交付 Aria 的四份生产运维域技能手册、把它们发布出去的注册载荷，以及一条把它们送进
+agenthub、再拉到 agent 的脚本链：
+
+```
+install → register → sync → pull → bind-example
+```
+
+- **install**：把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。
+- **register**：创建或更新 `kind=skill` 注册源。
+- **sync**：把这四条 skill 记录导入 agenthub 资源目录。
+- **pull**：逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 技能目录。
+- **bind-example**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
+
+仓库只含手册、载荷与脚本，不含服务端、agent 运行时、模型调用或数据库代码。
+
+## 二、四个技能
+
+| 技能 | 需求编号 | 用途 |
+| --- | --- | --- |
+| `fault-scoping` | F4-02 | 基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识做故障定界，输出四要素结论 |
+| `joint-diagnosis` | F4-03 | 本体定位、下游校验、历史比对三步联合诊断，判断是否升级或转人工 |
+| `report-draft` | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草待复核报告 |
+| `knowledge-qa` | F4-04 | 先判知识库可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
+
+每份手册都是一个 `SKILL.md`：首行 `# 中文标题（slug）`，无 YAML front matter，正文只有一个
+8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格。这三处格式被不同消费方读取——agenthub
+取首个 `# ` 行当标题、`数字.` 行当步骤；agent 取目录名当技能名、首个非空行当描述——因此是格式
+契约，不是写作风格。
+
+## 三、注册载荷
+
+- `registry/skills.json`：四条技能的 name、description、version、repository、目录 URL、tags、
+  可用工具、package 与 docs。URL 固定为
+  `file:///var/lib/agenthub/files/agentskill/skills/<slug>`，与 `install` 的落点一致。
+- `registry/agenthub-source.json`：上游源声明，namespace 与 name 都是 `agentskill`，`kind=skill`，
+  `enabled=true`，`fixture=false`，指向
+  `http://host.docker.internal:8099/registry/skills.json`。
+
+8099 上的静态目录只用于内网同步，不得暴露到公网。
+
+## 四、同步脚本
+
+`scripts/agenthub-skill-source.sh` 是唯一入口。所有子命令默认 dry-run，只有 `--apply` 才写。
+dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读资源），`pull` 还会下载并
+校验正文；但没有 `--apply` 时一律不落盘。
+
+| 选项 / 环境变量 | 作用 |
+| --- | --- |
+| `--hub-url` / `AGENTHUB_URL` | agenthub 地址（默认 `http://localhost:3500`） |
+| `--namespace` / `AGENTHUB_SKILL_NAMESPACE` | 注册命名空间（默认 `agentskill`） |
+| `--agent` / `AGENTHUB_SKILL_AGENT` | `bind-example` 的目标 agent（默认 `demo-agent`） |
+| `--via container` / `host` | pull 落点：agent 容器（默认）或宿主机目录 |
+| `--force` | 覆盖本地字节已漂移、或未记录的目录 |
+| `--prune` | 删除 manifest 里记录、但上游已不再列出的目录 |
+| `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | install 与 pull 使用的容器名 |
+| `AGENTHUB_FILES_DIR` / `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
+
+凭据只从环境读取：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
+`AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
+
+| 子命令 | 需要的权限 |
+| --- | --- |
+| `register` / `sync` | `sources:manage` |
+| `pull` | `resources:read` |
+| `bind-example --apply` | `resources:write` |
+
+## 五、pull 行为
+
+- 只读取命名空间内已批准的 `kind=skill` 记录，每页 100 条。
+- 逐条 `GET /api/resources/{id}/manual`；非 200 一律跳过并打印 HTTP 状态。404 表示该记录没有
+  可读手册，或镜像尚未包含该路由。
+- 写盘前校验：名称是安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、`sha256` 与响应
+  一致、`bytes` 给出时也必须一致。
+- 在目标目录的 `.agenthub-skills.json` 记录 `{name: {resource_id, sha256}}`；只有 `create` 与
+  `update` 会改动 manifest。
+- 本地 sha256 与 manifest 记录不一致（有人手改）时跳过；未记录但同名目录已存在时也跳过；
+  `--force` 才覆盖。
+- `--prune` 只删除 manifest 里记录、且上游已不再列出的目录；未记录的目录永不自动删除。
+- 目录权限 `0755`、文件 `0644`；默认写入 agent 容器，`--via host` 则写
+  `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）。
+
+默认经容器写盘，因此宿主机目录属主不是当前用户时不会在常用路径上触发 `EACCES`。
+
+## 六、安全
+
+- 技能只读：允许工具仅为 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
+  `neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）。不派单、不改配置、不重启、
+  不扩缩容、不写知识或图谱、不跑计算、不重建索引。
+- `ai_generated` 与 `requires_human_confirm` 恒为 true；低置信度结论交人工。
+- 输出不含凭据、令牌、内网地址与个人隐私。
+- 脚本不保存凭据；每次覆盖前都做 slug、尺寸、哈希与首行校验。
+
+## 七、文档
+
+`README.md` 与 `README_cn.md` 给出安装与五个子命令的可复制命令；`AGENTS.md` 记录目录、格式与
+脚本硬约束，以及离线验证块；`requirements.md` 定义 SK-1 – SK-7 与验收项；`task.md` 保留交付
+基线、实测摘要与未完成事项。
+
+## 八、前置与兼容性
+
+- 可达的 agenthub（默认 3500 端口），包含注册源管理与 `GET /api/resources/{id}/manual`。
+- `install` 与默认的容器侧 `pull` 需要 `docker` 权限；脚本需要 `bash`、`curl` 与 `python3`。
+- agenthub 容器需能解析 `host.docker.internal`（或改源 URL），否则 `register` / `sync` 读不到
+  `registry/skills.json`。
+- 旧镜像没有 `/manual` 时一律 404，`pull` 会跳过全部技能；需先升级镜像。
+
+## 九、验证
+
+本版本离线检查通过：脚本 `bash -n`、两份 registry JSON 解析，以及四份手册的格式守卫（四条记录、
+名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter）。脚本行为
+由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的 dry-run 会打印
+两条 docker 命令并报告四份手册。
+
+首次部署仍需对真实实例依次执行
+`install --apply → register --apply → sync --apply → pull --apply`，再执行
+`bind-example --apply`；这条链的验收项是 `requirements.md` 的 AC-10 – AC-17。

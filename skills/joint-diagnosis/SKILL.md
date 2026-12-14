@@ -1,0 +1,100 @@
+# 联合诊断（joint-diagnosis）
+
+| 项 | 内容 |
+| --- | --- |
+| 技能名 | joint-diagnosis |
+| 版本 | 1.0.0 |
+| 需求编号 | F4-03 |
+| 触发场景 | 单点已定位但需判断下游影响、消息堆积或时延异常需要联合判断 |
+| 输入来源 | 运控库只读查询、AgentMem 只读图谱与知识、已入库指标与日志 |
+| 允许工具 | `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、`neighbors`、`path`、`check_answerable` |
+| 禁止能力 | 派单、变更配置、写知识、写图谱、跑计算、重建图谱索引 |
+
+诊断分三步：本体定位、下游校验、历史比对。三步各自取证，任一步缺数据都按降级处理，不用另外两步的结果替代。
+
+## 输入契约
+
+| 输入 | 要求 |
+| --- | --- |
+| 初始现象 | 调用方给出的对象、时间窗与观察到的异常 |
+| 运控库 | 通过 `query` 只读读取，须记录查询语句与返回时间 |
+| AgentMem | 本体节点、邻居关系、知识条款，条目须带版本 |
+| 指标与日志 | 覆盖异常窗与历史对照窗 |
+| 人工补充 | 现场操作记录与已知变更，注明来源与时间 |
+
+## 执行步骤
+
+1. 确认待判对象与时间窗，复述调用方给出的初始现象。
+2. 用 `search_terms` 与 `graph_retrieve` 定位本体节点及其直接邻居。
+3. 用 `query` 只读读取运控库中该对象的状态、配置摘要与队列长度。
+4. 读取下游节点的消费速率、落库成功率与积压量。
+5. 用 `neighbors` 与 `path` 展开两跳依赖，标记共享资源与单点。
+6. 对照历史同时段基线，判断当前偏移是否落在正常波动内。
+7. 消息堆积但消费速率与落库均正常时，判为可观察的正常堆积，不升级。
+8. 缺关键指标或两侧数据矛盾时降级，写清缺口并转人工复核。
+9. 汇总三步发现，输出四要素结论与分步明细。
+
+## 输出契约（四要素）
+
+| 要素 | 字段 | 说明 |
+| --- | --- | --- |
+| 结论 | `conclusion` | 三步合并后的判断，写明是否升级 |
+| 依据 | `reasoning_chain`、`evidence`、`steps` | `steps` 按本体定位、下游校验、历史比对分三段 |
+| 置信度 | `confidence`、`confidence_factors`、`low_confidence` | 任一步缺数据不得给 high |
+| 下一步 | `recommended_next_step` | 明确继续观察、升级处置或转人工 |
+
+```json
+{
+  "skill": "joint-diagnosis",
+  "version": "1.0.0",
+  "ai_generated": true,
+  "requires_human_confirm": true,
+  "conclusion": "上游积压属可观察的正常堆积，下游消费与落库正常，暂不升级。",
+  "reasoning_chain": ["队列积压增长但消费速率同步提升", "落库成功率维持基线"],
+  "steps": [
+    {"stage": "ontology", "finding": "定位到队列与两个消费组", "evidence": ["graph:queue-7@v3"]},
+    {"stage": "downstream", "finding": "消费速率与落库成功率正常", "evidence": ["metric:consume_rate", "metric:commit_ok"]},
+    {"stage": "history", "finding": "同时段历史存在同等幅度堆积", "evidence": ["baseline:last-week"]}
+  ],
+  "evidence": [
+    {"type": "metric", "ref": "queue_depth@2026-01-01T10:00Z", "quote": "depth 12000"},
+    {"type": "metric", "ref": "consume_rate@2026-01-01T10:00Z", "quote": "1200/s"}
+  ],
+  "confidence": "medium",
+  "confidence_factors": ["两侧指标一致", "缺少消费组线程状态"],
+  "low_confidence": false,
+  "missing_data": ["消费组线程状态"],
+  "citations": ["concept-12@2#ef34ab56"],
+  "recommended_next_step": "继续观察 30 分钟，若积压与消费速率同时回落则关闭。"
+}
+```
+
+## 证据与引用规则
+
+| 规则 | 要求 |
+| --- | --- |
+| 分步留痕 | 每个 stage 至少一条证据，证据须带对象与时间窗 |
+| 库查询可复现 | 运控库结论须注明查询语句与返回时间，便于复核 |
+| 引用格式 | 知识引用写成 `concept_id@version#content_hash` |
+| 不跨步替代 | 本体定位的结论不能填补下游校验的空缺 |
+| 基线可比 | 历史比对须说明基线窗口与可比性，不做跨周期硬套 |
+
+## 置信度与降级
+
+| 置信度 | 判定条件 |
+| --- | --- |
+| high | 三步数据齐全且互相印证 |
+| medium | 三步齐全但存在单一来源或未覆盖观测点 |
+| low | 任一步缺关键数据、两侧矛盾或基线不可比 |
+
+降级规则：缺关键指标立即转人工；不得用估算值替代缺失指标；降级时在 `missing_data` 中逐项列出缺口。
+
+## 安全红线
+
+| 红线 | 说明 |
+| --- | --- |
+| 只读 | 运控库仅允许 `query` 读操作，禁止任何写入语句 |
+| 不越权动作 | 不派单、不扩缩容、不重放消息、不写知识、不写图谱、不跑计算 |
+| 不泄露 | 输出不含凭据、连接串、内网地址与个人隐私信息 |
+| 不臆断 | 正常堆积的判定必须同时满足消费速率与落库正常，缺一条即不得下此结论 |
+| 人工确认 | `ai_generated` 恒为 true，`requires_human_confirm` 恒为 true |

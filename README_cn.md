@@ -1,0 +1,284 @@
+<div align="center">
+<a name="readme-top"></a>
+
+# agentskill
+
+**四份面向生产运维的只读技能手册**
+
+证据进、判断出：故障定界、联合诊断、报告起草与知识问答，<br/>
+打包为 agenthub 注册源，按需拉取到 agent 的技能目录。
+
+[English](./README.md) · **简体中文** · [技能](./skills) · [脚本](./scripts/agenthub-skill-source.sh) · [AGENTS.md](./AGENTS.md)
+
+[![][badge-skills]][skills-dir] [![][badge-manual]][skill-format] [![][badge-license]][license]
+</div>
+
+<details>
+<summary><kbd>Table of contents</kbd></summary>
+
+#### TOC
+
+**上手**
+
+- [🧭 定位](#-定位)
+- [🧩 技能](#-技能)
+- [🚀 快速开始](#-快速开始)
+- [📄 手册格式](#-手册格式)
+
+**契约**
+
+- [📦 注册载荷](#-注册载荷)
+- [🛡 拉取规则](#-拉取规则)
+- [🔒 安全与权限](#-安全与权限)
+
+**运维**
+
+- [🧱 前置与兼容](#-前置与兼容)
+- [🧪 验证](#-验证)
+- [📝 许可证](#-许可证)
+- [🤝 工程约定](#-工程约定)
+
+</details>
+
+## 🧭 定位
+
+本仓库是 Aria 技能面的**内容半边**：四份 `SKILL.md` 手册、两份发布它们的注册载荷，以及一条
+把它们送进 agenthub、再拉到 agent 的脚本。仓库不含服务端、agent 运行时、模型调用与数据库。
+
+```
+install → register → sync → pull → bind-example
+```
+
+- **install**：把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。
+- **register**：创建或更新 `kind=skill` 注册源。
+- **sync**：把这四条记录导入 agenthub 资源目录。
+- **pull**：逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 技能目录。
+- **bind-example**：打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。
+
+## 🧩 技能
+
+| 技能 | 需求编号 | 回答什么 |
+| --- | --- | --- |
+| [`fault-scoping`](./skills/fault-scoping/SKILL.md) | F4-02 | 基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱做故障定界，输出四要素结论 |
+| [`joint-diagnosis`](./skills/joint-diagnosis/SKILL.md) | F4-03 | 本体定位、下游校验、历史比对三步联合诊断，判断升级还是转人工 |
+| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草待复核报告 |
+| [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | 先判可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
+
+四份手册都是**只读**的：允许调用的工具仅为 `search_terms`、`graph_retrieve`、`read_knowledge`、
+`query`、`neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）。它们不派单、不改配置、
+不重启或扩缩容、不写知识或图谱、不跑计算、不重建索引。
+
+## 🚀 快速开始
+
+前置：可达的 agenthub（默认 3500 端口），具备注册源管理与
+`GET /api/resources/{id}/manual`；本机有 `bash`、`curl`、`python3`；`install` 与默认的
+容器侧 `pull` 需要 `docker` 权限。
+
+```bash
+export AGENTHUB_URL=http://localhost:3500
+export AGENTHUB_API_KEY=ahk_...  # 或 AGENTHUB_EMAIL + AGENTHUB_PASSWORD
+
+python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
+./scripts/agenthub-skill-source.sh install --apply
+./scripts/agenthub-skill-source.sh register --apply
+./scripts/agenthub-skill-source.sh sync --apply
+./scripts/agenthub-skill-source.sh pull --apply
+./scripts/agenthub-skill-source.sh bind-example --apply --agent demo-agent
+```
+
+所有子命令默认 **dry-run**，只有 `--apply` 才写。dry-run 仍可能发只读 GET（`register` 与
+`sync` 查源，`bind-example` 读资源）；`pull` 还会下载并校验正文。没有 `--apply` 时，不会向磁盘
+或 agenthub 写入任何东西。
+
+| 设置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub 地址 |
+| `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | 注册源与记录的命名空间 |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-example` 的目标 agent |
+| `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | install 与 pull 使用的容器 |
+| `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | 容器内 agenthub 文件根目录 |
+| `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录 |
+
+`pull` 默认写入 agent 容器；`--via host` 改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认
+`pull` 需要 docker 权限。
+
+## 📄 手册格式
+
+每份技能都是一个 `SKILL.md`，其中三处形状被不同消费方依赖：
+
+```markdown
+# 中文标题（slug）
+
+| 项 | 内容 |
+| --- | --- |
+| 技能名 | <slug> |
+| 版本 | 1.0.0 |
+| 需求编号 | F4-0x |
+
+1. …
+8. …
+```
+
+1. 首行是 `# 中文标题（slug）`，且**没有 YAML front matter**。agenthub 取首个 `# ` 行当标题；
+   agent 取目录名当技能名、首个非空行当描述。
+2. 正文只有一个**编号步骤列表**，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，agenthub 按
+   编号行解析步骤序列。
+3. 其余信息都写成表格——元信息、置信度与降级、安全红线；不写长段散文。
+
+目录名就是技能名。改 slug 必须在同一次改动里同步更新 `registry/skills.json` 的 `name`、`url`、
+`package` 与 `docs`，否则 `pull` 写入的目录没有记录指向。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📦 注册载荷
+
+`registry/skills.json` 是上游目录载荷。每条指向 agenthub 容器内的一个**目录**，不是文件：
+
+```json
+{
+  "name": "fault-scoping",
+  "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
+  "version": "1.0.0",
+  "repository": "https://github.com/ariacompute/agentskill",
+  "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
+  "tags": ["skill", "research", "fault-scoping", "F4-02"],
+  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path"],
+  "package": "skills/fault-scoping",
+  "docs": "skills/fault-scoping/SKILL.md"
+}
+```
+
+`registry/agenthub-source.json` 声明源本身：
+
+```json
+{
+  "namespace": "agentskill",
+  "kind": "skill",
+  "name": "agentskill",
+  "url": "http://host.docker.internal:8099/registry/skills.json",
+  "auth_scheme": "none",
+  "enabled": true,
+  "fixture": false
+}
+```
+
+8099 上的静态目录只用于内网同步，不得暴露到公网。agenthub 容器必须能解析
+`host.docker.internal`，否则需要把源 URL 改成它可达的地址。
+
+## 🛡 拉取规则
+
+`pull` 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），逐条取回手册，再决定本地副本
+怎么处理：
+
+| 本地状态 | 动作 |
+| --- | --- |
+| 目录或 `SKILL.md` 不存在 | `create` |
+| 本地 sha256 等于上游 sha256 | `skip-unchanged` |
+| 本地 sha256 等于 manifest 记录、上游已变 | `update` |
+| 本地 sha256 与 manifest 不一致，或目录未记录 | 跳过；`--force` 才覆盖 |
+
+写盘前，`pull` 会校验：安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256`
+一致、`bytes` 给出时也一致。目标目录的 `.agenthub-skills.json` 记录
+`{name: {resource_id, sha256}}`，只有 `create` 与 `update` 会改动它。`--prune` 只删除 manifest
+里记录、且源已不再列出的目录——未记录的目录永不自动删除。目录权限 `0755`，文件 `0644`。
+
+## 🔒 安全与权限
+
+- **没有写面**：技能只读已入库证据，不派单、不改配置、不重启或扩缩容、不写知识或图谱、不跑
+  计算、不重建索引。
+- **人工在环**：`ai_generated` 与 `requires_human_confirm` 恒为 true；低置信度结论交给人工，
+  不当作既定事实。
+- **输出不带密**：不含凭据、令牌、内网地址与个人隐私。
+- **凭据只从环境读**：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
+  `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
+
+| 子命令 | 需要的权限 |
+| --- | --- |
+| `register` / `sync` | `sources:manage` |
+| `pull` | `resources:read` |
+| `bind-example --apply` | `resources:write` |
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧱 前置与兼容
+
+- agenthub 具备注册源管理与 `GET /api/resources/{id}/manual`。
+- 运行脚本的机器有 `bash`、`curl` 与 `python3`。
+- `install` 与默认的容器侧 `pull` 需要 `docker`。
+- 旧版 agenthub 镜像没有 `/manual`，逐条都返回 404，`pull` 会跳过全部四个技能；首次运行前先
+  升级镜像。
+
+源配置默认指向 `http://host.docker.internal:8099/registry/skills.json`；要么给 agenthub 容器
+加主机映射，要么把文件放到它可达的地址。
+
+## 🧪 验证
+
+仓库没有自动化测试套件。离线检查覆盖脚本语法、两份注册载荷与手册格式契约（四条记录、名称
+唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter）：
+
+```bash
+bash -n scripts/agenthub-skill-source.sh
+python3 -m json.tool registry/skills.json >/dev/null
+python3 -m json.tool registry/agenthub-source.json >/dev/null
+# 以及 AGENTS.md §验证 里的格式守卫，输出 ok
+```
+
+脚本行为由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的
+dry-run 会打印两条 docker 命令并报告四份手册。
+
+首次部署仍需对真实实例依次执行五个 `--apply` 步骤；这条链的验收项（AC-10 – AC-17）在
+[`requirements.md`](./requirements.md)。
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📝 许可证
+
+MIT。
+
+## 🤝 工程约定
+
+本仓库遵循 Harness Engineering：
+
+- [`AGENTS.md`](AGENTS.md)：agent 工程上下文的入口与目录索引
+- [`requirements.md`](requirements.md)：需求规格（范围 / 契约 / 验收，编码前经人工审核）
+- [`task.md`](task.md)：实施与验证记录
+- [`releasenotes.md`](releasenotes.md) / [`releasenotes_cn.md`](releasenotes_cn.md)：本版本交付
+  什么、跑过哪些检查
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [ariacompute][org]。<br/>
+本项目以 [MIT](./LICENSE) 许可发布。
+
+</div>
+
+<!-- LINK GROUP -->
+
+[org]: https://github.com/ariacompute
+[skills-dir]: ./skills
+[skill-format]: #-手册格式
+[license]: ./LICENSE
+[back-to-top]: https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square
+[badge-skills]: https://img.shields.io/badge/skills-4-151515?labelColor=black&style=flat-square
+[badge-manual]: https://img.shields.io/badge/manual-SKILL.md-151515?labelColor=black&style=flat-square
+[badge-license]: https://img.shields.io/badge/license-MIT-151515?labelColor=black&style=flat-square

@@ -1,2 +1,301 @@
+<div align="center">
+<a name="readme-top"></a>
+
 # agentskill
-Aria AgentSkill
+
+**Four read-only skill manuals for production operations**
+
+Evidence in, judgement out: fault scoping, joint diagnosis, report drafting and knowledge Q&A,<br/>
+packaged as an agenthub registry source and pulled into an agent's skill directory on demand.
+
+**English** · [简体中文](./README_cn.md) · [Skills](./skills) · [Script](./scripts/agenthub-skill-source.sh) · [AGENTS.md](./AGENTS.md)
+
+[![][badge-skills]][skills-dir] [![][badge-manual]][skill-format] [![][badge-license]][license]
+</div>
+
+<details>
+<summary><kbd>Table of contents</kbd></summary>
+
+#### TOC
+
+**Get started**
+
+- [🧭 Overview](#-overview)
+- [🧩 Skills](#-skills)
+- [🚀 Quick start](#-quick-start)
+- [📄 Skill format](#-skill-format)
+
+**Contract**
+
+- [📦 Registry payloads](#-registry-payloads)
+- [🛡 Pull rules](#-pull-rules)
+- [🔒 Security and permissions](#-security-and-permissions)
+
+**Operations**
+
+- [🧱 Requirements](#-requirements)
+- [🧪 Verification](#-verification)
+- [📝 License](#-license)
+- [🤝 Engineering conventions](#-engineering-conventions)
+
+</details>
+
+## 🧭 Overview
+
+This repository is the **content half** of Aria's skill surface. It holds four `SKILL.md`
+manuals, the two registry payloads that publish them, and one script that carries them into
+agenthub and out to an agent. There is no server, no agent runtime, no model call and no
+database here.
+
+```
+install → register → sync → pull → bind-example
+```
+
+- **install** copies the manuals into the agenthub container so their `file://` endpoints resolve.
+- **register** creates or updates a `kind=skill` registry source.
+- **sync** imports the four records into agenthub's catalogue.
+- **pull** reads each manual through `GET /api/resources/{id}/manual` and writes it into an
+  agent's skill directory.
+- **bind-example** prints, and with `--apply` saves, an agent record binding the four skills.
+
+## 🧩 Skills
+
+| Skill | Requirement | What it answers |
+| --- | --- | --- |
+| [`fault-scoping`](./skills/fault-scoping/SKILL.md) | F4-02 | Scopes a fault from stored alerts, asset records, metrics and logs plus AgentMem's read-only graph; returns a four-part conclusion |
+| [`joint-diagnosis`](./skills/joint-diagnosis/SKILL.md) | F4-03 | Runs ontology lookup, downstream validation and history comparison, then decides escalate or hand over |
+| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | Drafts incident and inspection reports from the stored timeline and evidence, marking every field that needs review |
+| [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | Checks answerability first, then answers with `concept_id@version#content_hash` citations |
+
+All four are **read-only**: the only tools they may call are `search_terms`, `graph_retrieve`,
+`read_knowledge`, `query`, `neighbors` and `path` (`knowledge-qa` also allows
+`check_answerable`). They never dispatch work, change configuration, restart or scale a
+service, write knowledge or the graph, run computations or rebuild an index.
+
+## 🚀 Quick start
+
+Prerequisites: a reachable agenthub (port 3500 by default) with registry-source management and
+`GET /api/resources/{id}/manual`; `bash`, `curl`, `python3`; `docker` access for `install` and
+for the default container-side `pull`.
+
+```bash
+export AGENTHUB_URL=http://localhost:3500
+export AGENTHUB_API_KEY=ahk_...  # or AGENTHUB_EMAIL + AGENTHUB_PASSWORD
+
+python3 -m http.server 8099 --bind 0.0.0.0  # internal network only
+./scripts/agenthub-skill-source.sh install --apply
+./scripts/agenthub-skill-source.sh register --apply
+./scripts/agenthub-skill-source.sh sync --apply
+./scripts/agenthub-skill-source.sh pull --apply
+./scripts/agenthub-skill-source.sh bind-example --apply --agent demo-agent
+```
+
+Every subcommand is a **dry run** unless `--apply` is passed. Dry runs may still issue read-only
+GETs (`register` and `sync` look up the source, `bind-example` reads resources); `pull` also
+downloads and validates each manual. Nothing is written to disk or to agenthub without
+`--apply`.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub base URL |
+| `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | registry namespace for the source and records |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent bound by `bind-example` |
+| `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | containers for install and pull |
+| `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | agenthub file root inside the container |
+| `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | container-side and host-side pull targets |
+
+`pull` writes into the agent container by default; `--via host` writes
+`$AGENTSKILL_SKILLS_DIR` instead. Docker access is needed only for `install` and the default
+`pull`.
+
+## 📄 Skill format
+
+Each skill is one `SKILL.md` with three shapes that different consumers rely on:
+
+```markdown
+# 中文标题（slug）
+
+| 项 | 内容 |
+| --- | --- |
+| 技能名 | <slug> |
+| 版本 | 1.0.0 |
+| 需求编号 | F4-0x |
+
+1. …
+8. …
+```
+
+1. The first line is `# 中文标题（slug）`, and there is **no YAML front matter**. agenthub takes
+   the first `# ` line as the title; the agent takes the directory name as the skill name and the
+   first non-empty line as the description.
+2. The body has **one numbered step list**, 8–10 steps, each under 200 characters. No unordered
+   `-` steps: agenthub parses numbered lines as the step sequence.
+3. Everything else lives in tables — metadata, confidence and degradation, safety rules. No
+   long prose sections.
+
+The directory name is the skill name. Renaming a slug means updating `name`, `url`, `package`
+and `docs` in `registry/skills.json` in the same change, or `pull` will write a directory that no
+record points at.
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📦 Registry payloads
+
+`registry/skills.json` is the upstream catalogue payload. Each entry points at a **directory**
+inside the agenthub container, not a file:
+
+```json
+{
+  "name": "fault-scoping",
+  "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
+  "version": "1.0.0",
+  "repository": "https://github.com/ariacompute/agentskill",
+  "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
+  "tags": ["skill", "research", "fault-scoping", "F4-02"],
+  "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path"],
+  "package": "skills/fault-scoping",
+  "docs": "skills/fault-scoping/SKILL.md"
+}
+```
+
+`registry/agenthub-source.json` declares the source itself:
+
+```json
+{
+  "namespace": "agentskill",
+  "kind": "skill",
+  "name": "agentskill",
+  "url": "http://host.docker.internal:8099/registry/skills.json",
+  "auth_scheme": "none",
+  "enabled": true,
+  "fixture": false
+}
+```
+
+The static directory on port 8099 exists only for internal synchronisation — do not expose it to
+the public internet. The agenthub container must resolve `host.docker.internal`, or the source URL
+must be changed to an address it can reach.
+
+## 🛡 Pull rules
+
+`pull` reads approved `kind=skill` records in the namespace, 100 per page, then fetches each
+manual and decides what to do with the local copy:
+
+| Local state | Action |
+| --- | --- |
+| Directory or `SKILL.md` missing | `create` |
+| Local sha256 equals the upstream sha256 | `skip-unchanged` |
+| Local sha256 equals the manifest record, upstream changed | `update` |
+| Local sha256 drifted from the manifest, or the directory is unrecorded | skip; `--force` overwrites |
+
+Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of at most
+256 KiB, the response `sha256`, and `bytes` when supplied. The destination records
+`{name: {resource_id, sha256}}` in `.agenthub-skills.json`; only `create` and `update` change the
+manifest. `--prune` deletes only directories recorded in the manifest that the source no longer
+lists — unrecorded directories are never removed automatically. Directories are `0755` and files
+`0644`.
+
+## 🔒 Security and permissions
+
+- **No write surface**: skills only read stored evidence. They cannot dispatch tasks, change
+  configuration, restart or scale services, write knowledge or the graph, run computations or
+  rebuild an index.
+- **Human in the loop**: `ai_generated` and `requires_human_confirm` are always true; a
+  low-confidence conclusion is handed to a human instead of being presented as fact.
+- **No secrets in output**: no credentials, tokens, internal addresses or personal data.
+- **Credentials come from the environment only**: `AGENTHUB_API_KEY` is used as a bearer token
+  when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are exchanged for a session
+  cookie in a temporary file that is removed on exit, including on failure.
+
+| Subcommand | Permission |
+| --- | --- |
+| `register` / `sync` | `sources:manage` |
+| `pull` | `resources:read` |
+| `bind-example --apply` | `resources:write` |
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 🧱 Requirements
+
+- agenthub with registry source management and `GET /api/resources/{id}/manual`.
+- `bash`, `curl` and `python3` on the machine that runs the script.
+- `docker` for `install` and for the default container-side `pull`.
+- An older agenthub image without `/manual` answers 404 for every manual, so `pull` skips all
+  four skills; upgrade the image before the first run.
+
+The source configuration expects `http://host.docker.internal:8099/registry/skills.json`; either
+add the host mapping to the agenthub container or serve the file at an address it can reach.
+
+## 🧪 Verification
+
+The repository has no automated test suite. Offline checks cover the script syntax, both registry
+payloads, and the manual format contract (four records, unique names, 8–10 numbered steps, under
+200 characters per step, under 256 KiB, no front matter):
+
+```bash
+bash -n scripts/agenthub-skill-source.sh
+python3 -m json.tool registry/skills.json >/dev/null
+python3 -m json.tool registry/agenthub-source.json >/dev/null
+# plus the format guard in AGENTS.md §Verification, which prints "ok"
+```
+
+Script behaviour is pinned by `--help` (exit 0), no subcommand (exit 2) and an unknown argument
+(exit 1); `install` in dry-run prints the two docker commands and reports four manuals.
+
+The first live deployment still has to run the five `--apply` steps against a real instance. The
+acceptance criteria for that chain (AC-10 – AC-17) live in [`requirements.md`](./requirements.md).
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+## 📝 License
+
+MIT.
+
+## 🤝 Engineering conventions
+
+This repository follows Harness Engineering:
+
+- [`AGENTS.md`](AGENTS.md): entry point and directory index for agent engineering context
+- [`requirements.md`](requirements.md): requirement spec (scope / contract / acceptance, reviewed
+  by a human before coding)
+- [`task.md`](task.md): implementation and verification record
+- [`releasenotes.md`](releasenotes.md) / [`releasenotes_cn.md`](releasenotes_cn.md): what this
+  release ships and which checks were run
+
+<div align="right">
+
+[![][back-to-top]](#readme-top)
+
+</div>
+
+---
+
+<div align="center">
+
+Copyright © 2026 [ariacompute][org]. <br/>
+This project is [MIT](./LICENSE) licensed.
+
+</div>
+
+<!-- LINK GROUP -->
+
+[org]: https://github.com/ariacompute
+[skills-dir]: ./skills
+[skill-format]: #-skill-format
+[license]: ./LICENSE
+[back-to-top]: https://img.shields.io/badge/-BACK_TO_TOP-151515?style=flat-square
+[badge-skills]: https://img.shields.io/badge/skills-4-151515?labelColor=black&style=flat-square
+[badge-manual]: https://img.shields.io/badge/manual-SKILL.md-151515?labelColor=black&style=flat-square
+[badge-license]: https://img.shields.io/badge/license-MIT-151515?labelColor=black&style=flat-square

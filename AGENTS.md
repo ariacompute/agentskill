@@ -1,0 +1,142 @@
+# AGENTS.md — agentskill（Aria AgentSkill 手册仓库）
+
+工程上下文入口，渐进式披露：先看概述、目录与硬约束，动手改技能或脚本时再读对应小节。
+
+## 概述
+
+本仓库交付 Aria 生产运维域的**四份技能手册**，以及把它们送进 agenthub、再拉取到 agent 的
+**一条同步链**。仓库不含服务端、agent 运行时、模型调用与数据库代码。
+
+| 目录 | 技能 | 需求编号 | 作用 |
+| --- | --- | --- | --- |
+| `skills/fault-scoping` | fault-scoping | F4-02 | 故障定界：已入库告警 / 资产 / 指标 / 日志 + AgentMem 只读图谱，输出四要素结论 |
+| `skills/joint-diagnosis` | joint-diagnosis | F4-03 | 联合诊断：本体定位、下游校验、历史比对三步取证，判断升级或转人工 |
+| `skills/report-draft` | report-draft | F4-01 | 报告起草：故障报告与巡检报告两类章节，待复核字段显式标注 |
+| `skills/knowledge-qa` | knowledge-qa | F4-04 | 知识问答：先判可答性，答案带 `concept_id@version#content_hash` 引用 |
+
+交付链只有一条，顺序不能换：
+
+```
+install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
+  → sync（源 → agenthub 资源目录）→ pull（/manual → agent 技能目录）
+  → bind-example（示例：把四个技能绑到一个 agent）
+```
+
+`file://` 端点指向**目录**而不是文件；没执行 `install` 时 `/api/resources/{id}/manual` 返回 404，
+`pull` 会跳过对应技能。
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `skills/<slug>/SKILL.md` | 技能手册，正文唯一来源；`<slug>` 必须与目录名一致 |
+| `registry/skills.json` | 上游 skill 目录载荷：四条的 name / description / version / url / tags / tools / package / docs |
+| `registry/agenthub-source.json` | 注册到 agenthub 的 `kind=skill` 源：namespace 与 name 都是 `agentskill` |
+| `scripts/agenthub-skill-source.sh` | 五个子命令的唯一入口（bash，`set -euo pipefail`） |
+| `README.md` / `README_cn.md` | 中英双语入口：定位、技能表、快速开始、格式与拉取规则；本文件不重复逐条命令 |
+
+`registry/skills.json` 的 `url` 必须等于安装目标
+`file:///var/lib/agenthub/files/<namespace>/skills/<slug>`；`package` 与 `docs` 必须是仓库内真实
+存在的相对路径。
+
+## 硬约束
+
+### SKILL.md 的三处格式同时被 agenthub 与 agent 读取
+
+1. **首行**：`# 中文标题（slug）`，且**不得**有 YAML front matter。agenthub 取首个 `# ` 行当
+   `title`，agent 取首个非空行当描述。
+2. **正文只有一个编号步骤列表**：`1.` … `N.`，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，
+   否则 agenthub 的步骤解析与 agent 的阅读顺序会不一致。
+3. **其余信息写成表格**：元信息、置信度与降级、安全红线都用 `| 项 | 内容 |`，不用长段散文。
+
+目录名就是技能名。改 slug 必须同步改 `registry/skills.json` 的 `name` / `url` / `package` /
+`docs`，否则 `pull` 写入的目录与记录对不上。
+
+### 技能是只读的
+
+- 允许工具只列 `search_terms` / `graph_retrieve` / `read_knowledge` / `query` / `neighbors` /
+  `path`；`knowledge-qa` 另有 `check_answerable`。
+- 不得派单、改配置、重启、扩缩容、写知识或图谱、跑计算、重建索引；`ai_generated` 与
+  `requires_human_confirm` 恒为 true，低置信度统一转人工。
+- 输出不得含凭据、令牌、内网地址与个人隐私。
+
+### 脚本
+
+- **默认 dry-run**：没有 `--apply` 时只打印将发的请求 / 将写的文件。dry-run 仍可能发只读 GET
+  （`register`/`sync` 查源、`bind-example` 读资源），`pull` 还会下载并校验正文，但都不写盘。
+  新增子命令必须保持这个默认。
+- 凭据只从环境读，绝不落盘：`AGENTHUB_API_KEY` 优先；否则 `AGENTHUB_EMAIL` +
+  `AGENTHUB_PASSWORD` 登录，cookie 放 `mktemp` 文件并在 `trap` 里退出即删。
+- 写盘前必须校验：slug 匹配 `^[a-z0-9][a-z0-9-]*$`；正文以 `# ` 开头；UTF-8 ≤ 256 KiB；
+  `sha256` 与响应一致；`bytes` 若给出也必须一致。
+- `pull` 的覆盖规则：本地字节与 manifest 记录一致才视为“上游更新可写”；本地漂移或未记录的同名
+  目录一律跳过，只有 `--force` 才覆盖；`--prune` 只删 manifest 里记录、且上游已不再列出的目录。
+- 文件权限固定：目录 `0755`，`SKILL.md` 与 `.agenthub-skills.json` 都是 `0644`。
+
+### 权限
+
+| 子命令 | 权限 |
+| --- | --- |
+| `register` / `sync` | `sources:manage` |
+| `pull` | `resources:read` |
+| `bind-example --apply` | `resources:write` |
+
+## 常用命令
+
+```bash
+export AGENTHUB_URL=http://localhost:3500
+export AGENTHUB_API_KEY=ahk_...       # 或 AGENTHUB_EMAIL + AGENTHUB_PASSWORD
+
+python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry/skills.json
+./scripts/agenthub-skill-source.sh install --apply
+./scripts/agenthub-skill-source.sh register --apply
+./scripts/agenthub-skill-source.sh sync --apply
+./scripts/agenthub-skill-source.sh pull --apply                 # 默认 --via container
+./scripts/agenthub-skill-source.sh bind-example                 # 只打印 payload
+./scripts/agenthub-skill-source.sh bind-example --apply --agent <name>
+```
+
+`--via host` 写 `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）；权限不足时改用默认的
+容器方式，而不是 `chown` 宿主机目录。
+
+## 验证
+
+仓库没有自动化测试套件。改动后至少跑完下面四项（全部离线）：
+
+```bash
+bash -n scripts/agenthub-skill-source.sh
+python3 -m json.tool registry/skills.json >/dev/null
+python3 -m json.tool registry/agenthub-source.json >/dev/null
+python3 - <<'PY'
+import json, pathlib, re
+reg = json.loads(pathlib.Path('registry/skills.json').read_text(encoding='utf-8'))
+assert len(reg['skills']) == 4
+assert len({s['name'] for s in reg['skills']}) == 4
+for s in reg['skills']:
+    assert pathlib.Path(s['package']).is_dir(), s['name']
+    assert pathlib.Path(s['package']).name == s['name'], s['name']
+    raw = pathlib.Path(s['docs']).read_bytes()
+    text = raw.decode('utf-8')
+    lines = text.splitlines()
+    assert not text.startswith('---'), s['name']
+    assert re.fullmatch(r'# .+（' + re.escape(s['name']) + r'）', lines[0]), s['name']
+    steps = [l for l in lines if re.match(r'^\d+\. ', l)]
+    assert 8 <= len(steps) <= 10, (s['name'], len(steps))
+    assert all(len(l) < 200 for l in steps), s['name']
+    assert len(raw) <= 256 << 10, s['name']
+    assert s['url'].endswith('/skills/' + s['name']), s['name']
+print('ok')
+PY
+```
+
+真机验收需要 agenthub ≥ 3500 可达、四个技能已 `install`、镜像包含 `GET /api/resources/{id}/manual`；
+然后按 `register --apply` → `sync --apply` → `pull --apply` 的顺序跑，并用 `bind-example --apply`
+验证绑定。验收口径见 `requirements.md` §7。
+
+## 变更检查清单
+
+- [ ] 首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字、无 front matter。
+- [ ] 目录名 = `skills.json.name` = `url` 末段；`package` / `docs` 指向存在的文件。
+- [ ] 正文改动会改变 sha256：已部署实例需重跑 `sync`（或 `install`）与 `pull` 才会更新。
+- [ ] 新子命令默认 dry-run；凭据仍只从环境读；写盘校验不被绕过。
+- [ ] `README_cn.md` 的命令与选项同步更新。

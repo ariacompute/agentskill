@@ -1,0 +1,173 @@
+# requirements.md — agentskill（Aria AgentSkill 手册仓库）
+
+> 功能边界 / 技能内容 / 数据契约 / 脚本行为 / 安全 / 验收。实现前须人工逐项审核，再据其生成或
+> 更新 `task.md`。当前实现对应 **SK-1 – SK-6（初始交付已落地）**，SK-7 是验收口径；尚未在
+> live agenthub 上执行过 `--apply` 全链。
+>
+> 本文的“必须 / 不得”是规范；格式细节与日常命令见 `AGENTS.md`。
+
+## 1. 范围
+
+### 1.1 范围内
+
+- **SK-1 技能内容**：四份生产运维域技能手册，需求来源 F4-01 – F4-04。
+- **SK-2 打包与上游载荷**：`skills/<slug>/SKILL.md` 布局、`registry/skills.json`、
+  `registry/agenthub-source.json`。
+- **SK-3 安装、注册与同步**：把手册放进 agenthub 容器，注册 `kind=skill` 源并触发一次同步。
+- **SK-4 拉取**：经 `GET /api/resources/{id}/manual` 取回正文，按 manifest 规则写入 agent
+  技能目录。
+- **SK-5 绑定示例**：把四个已同步技能追加到指定 agent 的 `kind_config.agent.skills`。
+- **SK-6 权限与安全**：只读技能、最小权限、凭据不落盘、写盘校验。
+
+### 1.2 范围外
+
+- agenthub 服务端本身、`/manual` 路由实现、agent 运行时与模型调用。
+- 技能质量评估、打分、灰度发布与回滚编排。
+- 任何派单、变更、重启、扩缩容、写知识或写图谱的能力。
+- 凭据托管、密钥轮换、多租户隔离。
+- 图形界面。
+
+## 2. 技能手册（SK-1）
+
+| ID | 技能 | 需求来源 | 必须覆盖 | 失败 / 降级 |
+| --- | --- | --- | --- | --- |
+| SK-1.1 | `fault-scoping` | F4-02 | 已入库告警、资产档案、指标与日志；AgentMem 只读图谱与知识；输出四要素结论 | 关键证据缺失或冲突时降为 low，标 `low_confidence`，转人工 |
+| SK-1.2 | `joint-diagnosis` | F4-03 | 本体定位、下游校验、历史比对三步；判断是否升级或转人工 | 任一步证据不足即停止推断，给缺失项与下一步取证 |
+| SK-1.3 | `report-draft` | F4-01 | 故障报告与巡检报告两类章节；基于已入库时间线与证据；待复核字段显式标注 | 缺证据的字段留空并标“待复核”，不得编造 |
+| SK-1.4 | `knowledge-qa` | F4-04 | 先判定知识库可答性；可答时答案带 `concept_id@version#content_hash` 引用 | 不可答时说明缺什么，不用常识补答 |
+
+通用约束：
+
+- **SK-1.5 格式**：首行 `# 中文标题（slug）`，无 YAML front matter；正文只有一个编号步骤列表，
+  8–10 步，每步不足 200 字；其余信息用表格。三处读取方式不可破坏：agenthub 用首个 `# ` 行当
+  标题、`数字.` 行当步骤；agent 用目录名当技能名、首个非空行当描述。
+- **SK-1.6 只读**：只允许 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
+  `neighbors`、`path`（`knowledge-qa` 另允许 `check_answerable`）；不得派单、改配置、重启、
+  扩缩容、写知识或图谱、跑计算、重建索引。
+- **SK-1.7 可审计**：`ai_generated` 与 `requires_human_confirm` 恒为 true；推测必须显式标注；
+  输出不含凭据、令牌、内网地址与个人隐私。
+
+## 3. 打包与注册（SK-2 / SK-3）
+
+- **SK-2.1 布局**：每个技能一个目录 `skills/<slug>/SKILL.md`；`<slug>` 只含小写字母、数字与连字符，
+  且等于技能名。
+- **SK-2.2 上游载荷**：`registry/skills.json` 顶层 `skills` 数组恰好四条，每条的字段：
+
+  | 字段 | 约束 |
+  | --- | --- |
+  | `name` | 与目录名一致，且在数组内唯一 |
+  | `description` | 非空中文摘要，说明场景与产出 |
+  | `version` | 语义化版本；正文变更必须递增 |
+  | `repository` | `https://github.com/ariacompute/agentskill` |
+  | `url` | `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`（目录） |
+  | `tags` | 含 `skill`、`research`、技能名与需求编号 |
+  | `tools` | 与手册“允许工具”一致，只含只读工具 |
+  | `package` / `docs` | 仓库内相对路径，必须存在 |
+
+- **SK-2.3 源配置**：`registry/agenthub-source.json` 声明 `namespace` 与 `name` 均为 `agentskill`、
+  `kind=skill`、`enabled=true`、`fixture=false`，`url` 指向 HTTP 上的 `registry/skills.json`；
+  脚本注册时用 `--namespace` / `AGENTHUB_SKILL_NAMESPACE` 覆盖 namespace，用
+  `AGENTHUB_SKILL_SOURCE_NAME` 覆盖源名。
+- **SK-3.1 安装**：`install` 把 `skills/` 复制到
+  `$AGENTHUB_FILES_DIR/<namespace>/skills`（容器内），使 `file://` 端点可读；重复执行必须幂等
+  （`mkdir -p` + 覆盖复制），并打印复制的手册数。
+- **SK-3.2 注册**：`register` 以 `namespace + name` 查找源；存在则 `PUT` 整体替换，不存在则 `POST`
+  创建且必须返回 `201`。dry-run 只打印请求与 payload。
+- **SK-3.3 同步**：`sync` 要求源已注册（否则报错并提示先 `register --apply`）；`--apply` 时
+  `POST /api/registry-sources/{id}/sync`，并输出
+  `status / imported / updated / skipped / total`。
+
+## 4. 拉取与落盘（SK-4）
+
+- **SK-4.1 取列表**：按 `kind=skill&namespace=<ns>&status=approved` 分页读取（`limit=100`，
+  按响应 `total` 翻页），只拉已批准记录。
+- **SK-4.2 取正文**：逐条 `GET /api/resources/{id}/manual`；非 `200` 一律跳过并打印 HTTP 状态
+  （`404` 表示无手册或旧镜像未实现该路由）。响应字段：
+
+  | 字段 | 用途 |
+  | --- | --- |
+  | `content` | 正文，必须存在且以 `# ` 开头 |
+  | `bytes` | UTF-8 字节数，给出时必须等于实际长度 |
+  | `sha256` | 正文摘要，必须与实际计算值一致 |
+  | `name` / `version` / `title` / `resource_id` | 记录元信息；写入以记录 `name` 为目录名 |
+
+- **SK-4.3 写盘前校验**：slug 安全、正文以 `# ` 开头、UTF-8 ≤ 256 KiB、`sha256` 一致、`bytes`
+  一致（若给出）。任一项失败即跳过该技能，不写半份文件。
+- **SK-4.4 覆盖决策**：
+
+  | 本地状态 | 动作 |
+  | --- | --- |
+  | 目录/`SKILL.md` 不存在 | `create` |
+  | 存在，本地 sha 等于上游 sha | `skip-unchanged` |
+  | 存在，本地 sha 等于 manifest 记录但上游已变 | `update` |
+  | 存在，本地 sha 与 manifest 记录不一致（手改），或 manifest 无记录 | 跳过（`skip-drift` / 未记录），`--force` 才覆盖 |
+
+- **SK-4.5 manifest**：目标目录的 `.agenthub-skills.json` 记录
+  `{name: {resource_id, sha256}}`；只对 `create` / `update` 写入新记录。
+- **SK-4.6 清理**：`--prune` 只删除“manifest 有记录且上游列表已不再包含”的目录，默认关闭；
+  未记录的目录永不自动删除。删除前同样校验 slug。
+- **SK-4.7 落点**：`--via container`（默认）写 `$AGENT_CONTAINER:$AGENT_SKILLS_DIR`（默认
+  `agenticops-agent-cloud-1:/app/.aria/skills`）；`--via host` 写 `$AGENTSKILL_SKILLS_DIR`
+  （默认 `~/.ariacompute/skills`）。权限固定为目录 `0755`、文件 `0644`。
+- **SK-4.8 汇总**：dry-run 打印 `would write N skill(s) and prune M via <via>`；`--apply` 打印实际
+  写入数与落点。
+
+## 5. 绑定示例（SK-5）
+
+- `bind-example` 读取已批准的四个技能与目标 agent（默认 `demo-agent`，可用 `--agent` 或
+  `AGENTHUB_SKILL_AGENT` 指定）。
+- 只向 `kind_config.agent.skills` 追加尚不存在的 skill id，保留原有顺序与其它字段；不得重复。
+- 有技能尚未同步时直接报错并列出缺失名称，不发送 `PUT`。
+- 默认只打印 payload；`--apply` 才 `PUT /api/resources/{id}`。该写入需要 `resources:write`。
+
+## 6. 权限、安全与运维（SK-6）
+
+| 动作 | 需要的权限 |
+| --- | --- |
+| `register` / `sync` | `sources:manage` |
+| `pull` | `resources:read` |
+| `bind-example --apply` | `resources:write` |
+
+- **凭据**：只从环境读；`AGENTHUB_API_KEY` 优先，否则邮箱 + 密码登录。cookie 文件是临时文件，
+  退出（含失败）即删除；脚本不写任何凭据。
+- **网络暴露**：8099 上的静态目录只用于内网同步，不得暴露公网；源地址默认
+  `http://host.docker.internal:8099/registry/skills.json`，需容器可解析该主机名。
+- **路径安全**：`pull` 的所有写入目录都由上游 `name` 生成并先过 slug 正则；`--prune` 只按 manifest
+  的键删除，不遍历未知目录。
+- **内容安全**：尺寸、哈希、前缀三重校验；失败只跳过，不覆盖已有可用副本。
+- **最小影响**：`install` 需要 docker 权限；`pull` 默认经 agent 容器写盘，避免宿主机目录属主
+  导致的 `EACCES`。
+
+## 7. 验收标准（SK-7）
+
+**静态（离线）**
+
+- AC-1 `bash -n scripts/agenthub-skill-source.sh` 退出 0。
+- AC-2 `python3 -m json.tool` 对两份 registry JSON 均退出 0；`skills` 恰好四条。
+- AC-3 四份 `SKILL.md`：首行匹配 `# .+（<slug>）`、无 front matter、步骤数 8–10、单步 < 200 字、
+  UTF-8 ≤ 256 KiB。
+- AC-4 `url` 以 `/skills/<name>` 结尾，`package` / `docs` 存在；同一 `name` 不重复。
+- AC-5 `--help` 退出 0；无子命令退出 2；未知参数退出 1 并给出提示。
+
+**dry-run（默认，不写任何东西）**
+
+- AC-6 `install` 打印 `docker exec … mkdir -p` 与 `docker cp …`，并报告 4 份手册。
+- AC-7 `register` / `sync` 打印将发的 `POST` / `PUT` 与 payload，不创建、不更新源。
+- AC-8 `pull` 只做 GET 与下载校验，打印 `would write …`；目标目录字节不变。
+- AC-9 `bind-example` 打印 agent 名与要绑定的技能，不发送 `PUT`。
+
+**apply（需要 live agenthub）**
+
+- AC-10 `install --apply` 后容器内四份 `SKILL.md` 可读；已 `sync` 的记录其 `/manual` 返回 200。
+- AC-11 `register --apply` 新建返回 201，重复执行为 200 `PUT`；`sync --apply` 报告 `total=4`，
+  `imported + updated = 4`（首次通常 `imported=4`），`skipped=0`。
+- AC-12 `pull --apply` 在目标目录生成四个技能目录与 manifest；再次执行为 `no skill changed`。
+- AC-13 手改一份本地 `SKILL.md` 后：默认 `skip-drift`；`--force` 覆盖并更新 manifest。
+- AC-14 上游移除一条并 `--prune`：只删该记录目录；未记录目录保留。
+- AC-15 `bind-example --apply` 后 agent 的 `skills` 含四个 id，重复执行不产生重复项。
+
+**安全**
+
+- AC-16 需要鉴权的子命令在无凭据时于 `ensure_auth` 处失败，并提示设置 `AGENTHUB_API_KEY` 或
+  邮箱密码；失败后无 cookie 文件残留。
+- AC-17 篡改响应的 `sha256` 或 `bytes` 时该技能被跳过，目标目录不出现该文件。

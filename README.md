@@ -110,11 +110,13 @@ downloads and validates each manual. Nothing is written to disk or to agenthub w
 `/app/.aria/skills`); `--via host` writes `$AGENTSKILL_SKILLS_DIR` instead. Docker access is
 needed only for `install` and the default `pull`. The old name `AGENT_SKILLS_DIR` is deprecated:
 the script honours it with a warning when `AGENT_RSI_SKILLS_DIR` is unset, and warns that it is
-ignored when both are set — never silently falling back to the default directory.
+ignored when both are set — never silently falling back to the default directory. The warning is
+emitted after argument parsing, so `--help` stays clean.
 
-`install` verifies before copying that every `url` in `registry/skills.json` starts with
-`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`. Overriding the files root or the namespace
-without updating the payload fails fast rather than producing manuals that return 404 on pull.
+`install`, `register` and `sync` all verify before acting that every `url` in
+`registry/skills.json` starts with `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` (dry runs too).
+Overriding the files root or the namespace without updating the payload fails fast rather than
+producing manuals that return 404 on pull or a source whose namespace diverges from its endpoint.
 
 ## 📄 Skill format
 
@@ -213,6 +215,11 @@ The destination belongs to `pull` alone and is read-only for the agent. A hand e
 bytes, the sha256 drift check then skips that directory on the next run, and `--force` only
 restores it from upstream rather than serving as an edit channel. To change a manual, edit
 `skills/` and `pull` again; a new skill is a sibling directory, never a rewrite of a delivered one.
+
+**Troubleshooting — lost manifest.** Ownership is recorded only in `.agenthub-skills.json`. If it is
+deleted, or was written by an older version, existing directories are all classified as
+`skip-unrecorded` even when their bytes match upstream. Restore the manifest from backup, or re-run
+`pull --apply --force` to adopt the directories again.
 
 ## 🔒 Security and permissions
 

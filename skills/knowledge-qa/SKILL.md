@@ -7,7 +7,7 @@
 | 需求编号 | F4-04 |
 | 触发场景 | 值班台询问运维知识、规范条款、历史处置经验，或需要确认知识库是否有依据 |
 | 输入来源 | AgentMem 只读知识与图谱、已入库指标与日志摘要、调用方问题 |
-| 允许工具 | `search_terms`、`graph_retrieve`、`read_knowledge`、`check_answerable`、`query`、`neighbors`、`path` |
+| 允许工具 | `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、`neighbors`、`path`、`check_answerable` |
 | 禁止能力 | 派单、变更配置、写知识、写图谱、跑计算、重建图谱索引 |
 
 先判断可答性再作答：知识库没有依据时直接说明没有依据，不拼凑相似条目。引用次数由 AgentMem 记录，本技能不自行计数。

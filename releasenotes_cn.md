@@ -36,7 +36,8 @@ install → register → sync → pull → bind-example
 
 - `registry/skills.json`：四条技能的 name、description、version、repository、目录 URL、tags、
   可用工具、package 与 docs。URL 固定为
-  `file:///var/lib/agenthub/files/agentskill/skills/<slug>`，与 `install` 的落点一致。
+  `file:///var/lib/agenthub/files/agentskill/skills/<slug>`，与 `install` 的落点一致。七项允许工具
+  在载荷与四份手册中都按 AGENTS.md 的规范顺序排列，调用产物的能力列表随之保持该顺序。
 - `registry/agenthub-source.json`：上游源声明，namespace 与 name 都是 `agentskill`，`kind=skill`，
   `enabled=true`，`fixture=false`，指向
   `http://host.docker.internal:8099/registry/skills.json`。
@@ -59,7 +60,10 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 | `--prune` | 删除 manifest 里记录、但上游已不再列出的目录 |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | install 与 pull 使用的容器名 |
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
-| `AGENT_SKILLS_DIR`（已弃用） | `AGENT_RSI_SKILLS_DIR` 的旧别名：新变量未设置时兼容读取并告警；两者都设置时告警并忽略旧名 |
+| `AGENT_SKILLS_DIR`（已弃用） | `AGENT_RSI_SKILLS_DIR` 的旧别名：新变量未设置时兼容读取并告警；两者都设置时告警并忽略旧名；告警在参数解析后打印，`--help` 保持干净 |
+
+`install` / `register` / `sync` 都会拒绝 `url` 前缀与
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 不符的载荷，dry-run 同样拦截。
 
 凭据只从环境读取：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
@@ -78,7 +82,8 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 - 写盘前校验：名称是安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、`sha256` 与响应
   一致、`bytes` 给出时也必须一致。
 - 在目标目录的 `.agenthub-skills.json` 记录 `{name: {resource_id, sha256}}`；只有 `create` 与
-  `update` 会改动 manifest。
+  `update` 会改动 manifest。manifest 丢失或由旧版本写入时，同名目录即使字节一致也会判为
+  `skip-unrecorded`，需从备份恢复或用 `--force` 重新收编。
 - 本地 sha256 与 manifest 记录不一致（有人手改）时跳过；未记录但同名目录已存在时也跳过；
   `--force` 才覆盖。
 - `--prune` 只删除 manifest 里记录、且上游已不再列出的目录；未记录的目录永不自动删除。
@@ -112,10 +117,11 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 
 ## 九、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（内置本地 agenthub 替身，覆盖漂移、
-`--force`、`--prune`、未记录、摘要篡改与 404 分支）。离线检查包括两份 registry JSON 解析和四份
-手册的格式守卫（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、
-无 front matter）。脚本行为
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（46 项，内置本地 agenthub 替身，
+覆盖三处 URL 守卫、弃用告警时序、替身的 namespace/status 过滤与标题解析，以及漂移、`--force`、
+`--prune`、未记录、摘要篡改与 404 分支）。离线检查包括两份 registry JSON 解析和四份手册的格式
+守卫（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter、
+工具按规范顺序）。脚本行为
 由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的 dry-run 会打印
 两条 docker 命令并报告四份手册。
 

@@ -44,7 +44,8 @@ contract, not a style choice.
   repository, directory URL, tags, allowed tools, package path and documentation
   path. The URL is
   `file:///var/lib/agenthub/files/agentskill/skills/<slug>` — the exact target of
-  `install`.
+  `install`. The seven allowed tools follow the canonical AGENTS.md order in both
+  the payload and every manual, so the generated capability list keeps that order.
 - `registry/agenthub-source.json` declares the upstream source: namespace and
   name `agentskill`, `kind=skill`, `enabled=true`, `fixture=false`, pointing at
   `http://host.docker.internal:8099/registry/skills.json`.
@@ -69,7 +70,10 @@ downloads and validates each manual. Nothing is written without `--apply`.
 | `--prune` | delete directories recorded in the manifest that the source no longer lists |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | container names for install and pull |
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
-| `AGENT_SKILLS_DIR` (deprecated) | old alias of `AGENT_RSI_SKILLS_DIR`; honoured with a warning when the new variable is unset, warned and ignored when both are set |
+| `AGENT_SKILLS_DIR` (deprecated) | old alias of `AGENT_RSI_SKILLS_DIR`; honoured with a warning when the new variable is unset, warned and ignored when both are set; the warning is printed after argument parsing so `--help` stays clean |
+
+`install`, `register` and `sync` all reject a payload whose `url` prefix does not
+match `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`, including in dry runs.
 
 Credentials come only from the environment: `AGENTHUB_API_KEY` is used as a
 bearer token when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are
@@ -91,7 +95,9 @@ including on failure.
 - Validates before writing: safe slug, body starts with `# `, UTF-8 body at most
   256 KiB, `sha256` matches the response, and `bytes` matches when supplied.
 - Records `{name: {resource_id, sha256}}` in `.agenthub-skills.json`. Only
-  `create` and `update` change the manifest.
+  `create` and `update` change the manifest. A missing or legacy manifest makes
+  every existing directory `skip-unrecorded` even when its bytes match upstream;
+  restore it from backup or re-adopt with `--force`.
 - Skips a local copy whose sha256 differs from the manifest, and an unrecorded
   directory that already exists; `--force` overwrites both.
 - `--prune` removes only directories recorded in the manifest that upstream no
@@ -136,13 +142,15 @@ measured digests and open items.
 
 ## 9. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh`, a
-self-contained mock-agenthub suite covering offline checks and the pull branches
-(drift, `--force`, `--prune`, unrecorded, tampered digests, 404). Offline checks
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (46
+checks), a self-contained mock-agenthub suite covering offline checks, the URL
+guard on all three subcommands, deprecation-warning timing, the mock's
+namespace/status filtering and title parsing, and the pull branches (drift,
+`--force`, `--prune`, unrecorded, tampered digests, 404). Offline checks
 include JSON parsing of both registry files and the format guard over the four
 manuals (four records,
 unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
-no front matter). Script behaviour is pinned by `--help` (exit 0), no subcommand
+no front matter, tools in canonical order). Script behaviour is pinned by `--help` (exit 0), no subcommand
 (exit 2) and an unknown argument (exit 1); `install` in dry-run prints the two
 docker commands and reports four manuals.
 

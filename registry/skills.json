@@ -40,7 +40,7 @@
       "repository": "https://github.com/ariacompute/agentskill",
       "url": "file:///var/lib/agenthub/files/agentskill/skills/knowledge-qa",
       "tags": ["skill", "research", "knowledge-qa", "F4-04"],
-      "tools": ["search_terms", "graph_retrieve", "read_knowledge", "check_answerable", "query", "neighbors", "path"],
+      "tools": ["search_terms", "graph_retrieve", "read_knowledge", "query", "neighbors", "path", "check_answerable"],
       "package": "skills/knowledge-qa",
       "docs": "skills/knowledge-qa/SKILL.md"
     }

@@ -2,8 +2,8 @@
 
 > 实施与验证记录。当前状态：**SK-1 – SK-7 已交付并验收**（4 份手册 + 2 份注册载荷 + 1 个脚本 +
 > 文档 + 自动化测试）。AC-10 – AC-17 已在真实 agenthub 控制面与契约替身上执行完毕。
-> 仓库基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`（HEAD），
-> 评估时工作树干净；本轮在此基础上修复完整度评估发现 1 – 8（见 §5）。
+> 评估基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`，评估时工作树干净；
+> 完整度评估发现 1 – 8 已由修复提交 `1748565` 落地（见 §5），本轮修复残留发现 N1 – N6。
 
 ## 1. 交付物
 
@@ -30,7 +30,7 @@
 | fault-scoping | 5187 | 10 | 55 | `a0a3b92ee06c886e70b69726f79d67d6530198e209b4fb092cc5274e88126ec7` |
 | joint-diagnosis | 4998 | 9 | 52 | `93c8233e72ce7d4aa3c26ba97e84256a6b6b4b57dc93b3bd0145b9bf4339df57` |
 | report-draft | 5206 | 9 | 55 | `1c775c168697e9261cec2945c37fdf231986039ae86e237aa2348c90833d9c6f` |
-| knowledge-qa | 4457 | 9 | 73 | `8060905356eb2499533c0db832cc57ca4c6cf3ea751c1ef4b0ef18e4c8a3b5a3` |
+| knowledge-qa | 4457 | 9 | 73 | `eb2758c627c821b7bc4143f6c748e7abc1fcfe633e94dc34a9b1085b7ad5b8df` |
 
 ## 2. 任务清单
 
@@ -50,6 +50,7 @@
 | T12 | `skip-unrecorded` 可达性（发现 5） | 完成 | 按 manifest 判定归属；AC-19 纳入验收矩阵 |
 | T13 | 状态文档与格式契约（发现 6 / 8） | 完成 | 本文件状态更新；SK-1.5 显式允许输出示例代码块 |
 | T14 | 自动化测试与 CI（发现 7） | 完成 | `tests/acceptance.sh` + `make verify` + GitHub Actions |
+| T15 | 修复残留发现 N1 – N6 | 完成 | `make verify` 46/46：三处 URL 守卫、`--help` 无告警、工具顺序相等、替身过滤与标题解析、README 排障说明 |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -85,6 +86,9 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
   `skills/*/SKILL.md` 逐字节一致。
 - 新增回归矩阵 `tests/acceptance.sh`，`make verify` 一键跑离线门禁与本地替身分支（创建 / 幂等 /
   摘要篡改 / 漂移 / `--force` / `--prune` / 未记录 / 404 / URL 守卫 / 变量弃用）。
+- 残留发现 N1 – N6 复测：`make verify` 46/46（原 40 项 + 6 项新断言），新增三处 URL 守卫、
+  弃用告警时序、工具数组顺序相等、替身 namespace/status 过滤与标题解析。`knowledge-qa` 正文
+  仅调换“允许工具”表顺序，字节数仍为 4457，sha256 更新见 §1 表格。
 
 仍未覆盖：
 
@@ -99,9 +103,12 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 2. **旧镜像无 `/manual`**：`pull` 会全部 404 并跳过；README 已提示，但验收时需先确认镜像版本。
 3. **`host.docker.internal:8099` 解析**：Linux 上的 agenthub 容器需要 `--add-host` 或等效配置，
    否则 `register/sync` 拉不到 `registry/skills.json`。
-4. **覆盖 namespace / 文件根目录须同步改载荷**：`install` 现在会校验 `url` 前缀并报错，但运维
-   仍需同步修改 `registry/skills.json` 的 `url`，不能只改环境变量。
-5. **旧变量 `AGENT_SKILLS_DIR`**：脚本已兼容读取并告警；新部署应统一使用 `AGENT_RSI_SKILLS_DIR`。
+4. **覆盖 namespace / 文件根目录须同步改载荷**：`install` / `register` / `sync` 都会校验 `url`
+   前缀并报错，但运维仍需同步修改 `registry/skills.json` 的 `url`，不能只改环境变量。
+5. **旧变量 `AGENT_SKILLS_DIR`**：脚本已兼容读取并告警（解析参数后打印，`--help` 干净）；新部署
+   应统一使用 `AGENT_RSI_SKILLS_DIR`。
+6. **manifest 丢失不是无害恢复动作**：归属只认 `.agenthub-skills.json`，丢失或由旧版本写入时同名
+   目录会判为 `skip-unrecorded`，需从备份恢复或 `pull --apply --force` 收编（README 已提示）。
 
 ## 5. 变更记录
 
@@ -112,3 +119,4 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 | 2026-12-14 | 参照 agenthub README 布局重写 `README.md` / `README_cn.md`，并补齐两份发布说明 |
 | 2026-12-14 | 补记历史改动：`c155b78` 的提交说明只写了限制条目顺序，其实际 diff 还把脚本变量 `AGENT_SKILLS_DIR` 更名为 `AGENT_RSI_SKILLS_DIR` 并同步四份文档；本轮补弃用说明与兼容告警，不改写既有提交 |
 | 2026-12-14 | 修复完整度评估发现 1 – 8：工具白名单三方对齐、旧变量告警、`install` URL 前缀守卫、`skip-unrecorded` 可达、状态文档更新、`tests/acceptance.sh` + `make verify` + CI、SK-1.5 代码块豁免 |
+| 2026-12-14 | 修复残留发现 N1 – N6：URL 守卫覆盖 `register`/`sync`、基线措辞、`tools` 规范顺序、替身契约收紧、manifest 排障说明、弃用告警后移；`make verify` 46/46 |

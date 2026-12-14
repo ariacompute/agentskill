@@ -18,22 +18,6 @@ TARGET_AGENT="${AGENTHUB_SKILL_AGENT:-demo-agent}"
 AGENTHUB_CONTAINER="${AGENTHUB_CONTAINER:-agenticops-agenthub-1}"
 AGENT_CONTAINER="${AGENT_CONTAINER:-agenticops-agent-cloud-1}"
 AGENTHUB_FILES_DIR="${AGENTHUB_FILES_DIR:-/var/lib/agenthub/files}"
-# AGENT_SKILLS_DIR was renamed to AGENT_RSI_SKILLS_DIR. Honour the old name when
-# the new one is absent, but always warn: silent ignoring would send pull to the
-# default directory while the operator believed it was configured.
-if [ -n "${AGENT_SKILLS_DIR:-}" ]; then
-    if [ -n "${AGENT_RSI_SKILLS_DIR:-}" ]; then
-        printf 'warning: AGENT_SKILLS_DIR is deprecated and ignored because AGENT_RSI_SKILLS_DIR is set\n' >&2
-    else
-        printf 'warning: AGENT_SKILLS_DIR is deprecated; use AGENT_RSI_SKILLS_DIR (honouring its value now)\n' >&2
-        AGENT_RSI_SKILLS_DIR="$AGENT_SKILLS_DIR"
-    fi
-fi
-# The same variable the agent container resolves its shared catalog from, so pull
-# and the agent can never point at different directories.
-CONTAINER_SKILLS_DIR="${AGENT_RSI_SKILLS_DIR:-/app/.aria/skills}"
-HOST_SKILLS_DIR="${AGENTSKILL_SKILLS_DIR:-$HOME/.ariacompute/skills}"
-
 APPLY=0
 VIA=container
 FORCE=0
@@ -149,6 +133,24 @@ case "$VIA" in
 esac
 HUB_URL="${HUB_URL%/}"
 
+# Argument parsing is done: warn only for a real subcommand so --help and usage
+# errors keep stderr clean.
+# AGENT_SKILLS_DIR was renamed to AGENT_RSI_SKILLS_DIR. Honour the old name when
+# the new one is absent, but always warn: silent ignoring would send pull to the
+# default directory while the operator believed it was configured.
+if [ -n "${AGENT_SKILLS_DIR:-}" ]; then
+    if [ -n "${AGENT_RSI_SKILLS_DIR:-}" ]; then
+        printf 'warning: AGENT_SKILLS_DIR is deprecated and ignored because AGENT_RSI_SKILLS_DIR is set\n' >&2
+    else
+        printf 'warning: AGENT_SKILLS_DIR is deprecated; use AGENT_RSI_SKILLS_DIR (honouring its value now)\n' >&2
+        AGENT_RSI_SKILLS_DIR="$AGENT_SKILLS_DIR"
+    fi
+fi
+# The same variable the agent container resolves its shared catalog from, so pull
+# and the agent can never point at different directories.
+CONTAINER_SKILLS_DIR="${AGENT_RSI_SKILLS_DIR:-/app/.aria/skills}"
+HOST_SKILLS_DIR="${AGENTSKILL_SKILLS_DIR:-$HOME/.ariacompute/skills}"
+
 last_status=""
 last_body=""
 api_call() {
@@ -251,6 +253,7 @@ cmd_install() {
 
 cmd_register() {
     [ -f "$SOURCE_FILE" ] || die "missing $SOURCE_FILE"
+    check_payload_url_consistency
     local payload
     payload=$(python3 - "$SOURCE_FILE" "$NAMESPACE" "$SOURCE_NAME" <<'PY'
 import json, sys
@@ -311,6 +314,7 @@ for s in json.load(sys.stdin).get("sources") or []:
 }
 
 cmd_sync() {
+    check_payload_url_consistency
     ensure_auth
     local id
     id=$(find_source_id)

@@ -67,8 +67,8 @@ reg = json.loads((root / "registry/skills.json").read_text(encoding="utf-8"))
 json.loads((root / "registry/agenthub-source.json").read_text(encoding="utf-8"))
 assert len(reg["skills"]) == 4
 assert len({s["name"] for s in reg["skills"]}) == 4
-expected = {"search_terms", "graph_retrieve", "read_knowledge", "query",
-            "neighbors", "path", "check_answerable"}
+expected = ["search_terms", "graph_retrieve", "read_knowledge", "query",
+            "neighbors", "path", "check_answerable"]
 for s in reg["skills"]:
     package = root / s["package"]
     docs = root / s["docs"]
@@ -83,18 +83,28 @@ for s in reg["skills"]:
     assert all(len(l) < 200 for l in steps), s["name"]
     assert len(raw) <= 256 << 10, s["name"]
     assert s["url"].endswith("/skills/" + s["name"]), s["name"]
-    assert set(s["tools"]) == expected, s["name"]
+    assert s["tools"] == expected, s["name"]
     row = next(l for l in lines if l.startswith("| 允许工具 |"))
-    assert set(re.findall(r"`([^`]+)`", row)) == expected, s["name"]
+    assert re.findall(r"`([^`]+)`", row) == expected, s["name"]
     assert text.count("```json") == 1, s["name"]
 PY
-then ok "AC-2..AC-4 registry + manual format + tool whitelist"; else bad "AC-2..AC-4 registry + manual format + tool whitelist"; fi
+then ok "AC-2..AC-4 registry + manual format + tool whitelist order"; else bad "AC-2..AC-4 registry + manual format + tool whitelist order"; fi
 
-# --- finding 4 / 3: guards and deprecation ---------------------------------
+# --- finding 4 / 3 and N1 / N6: guards, deprecation, clean help -------------
 if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" install >"$TMP/guard" 2>&1; then
-    bad "AC-18 URL prefix mismatch rejected"
+    bad "AC-18 install URL prefix mismatch rejected"
 else
-    expect_contains "$TMP/guard" "do not start with" "AC-18 URL prefix mismatch rejected"
+    expect_contains "$TMP/guard" "do not start with" "AC-18 install URL prefix mismatch rejected"
+fi
+if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" register >"$TMP/guard-register" 2>&1; then
+    bad "N1 register URL prefix mismatch rejected"
+else
+    expect_contains "$TMP/guard-register" "do not start with" "N1 register URL prefix mismatch rejected"
+fi
+if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" sync >"$TMP/guard-sync" 2>&1; then
+    bad "N1 sync URL prefix mismatch rejected"
+else
+    expect_contains "$TMP/guard-sync" "do not start with" "N1 sync URL prefix mismatch rejected"
 fi
 if AGENT_SKILLS_DIR=/legacy "$SCRIPT" install >"$TMP/deprecated" 2>&1; then
     expect_contains "$TMP/deprecated" "deprecated" "AGENT_SKILLS_DIR warns and is honoured"
@@ -105,6 +115,11 @@ if AGENT_SKILLS_DIR=/legacy AGENT_RSI_SKILLS_DIR=/current "$SCRIPT" install >"$T
     expect_contains "$TMP/deprecated2" "ignored" "deprecated alias ignored when new var is set"
 else
     bad "deprecated alias ignored when new var is set"
+fi
+if AGENT_SKILLS_DIR=/legacy "$SCRIPT" --help >"$TMP/help-deprecated" 2>&1; then
+    expect_absent "$TMP/help-deprecated" "warning: AGENT_SKILLS_DIR" "N6 --help stays clean with deprecated var"
+else
+    bad "N6 --help stays clean with deprecated var"
 fi
 
 # --- local mock of the agenthub control plane ------------------------------
@@ -156,8 +171,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         st = state()
         if path == "/api/resources":
             kind = (query.get("kind") or [""])[0]
+            namespace = (query.get("namespace") or [""])[0]
+            status = (query.get("status") or [""])[0]
             if kind == "skill":
                 rows = skill_rows()
+                # Match the real control plane: an unknown namespace or a
+                # non-approved status must never leak records to pull/bind.
+                if namespace and namespace != "agentskill":
+                    rows = []
+                if status and status != "approved":
+                    rows = []
                 self.send_json(200, {"resources": [
                     {"name": r["name"], "id": r["id"], "version": r["version"]}
                     for r in rows], "total": len(rows)})
@@ -178,7 +201,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "no manual"})
                 return
             body = {"resource_id": rid, "name": row["name"], "version": row["version"],
-                    "title": row["content"].splitlines()[0], "content": row["content"],
+                    "title": row["content"].splitlines()[0].removeprefix("# ").strip(),
+                    "content": row["content"],
                     "bytes": row["bytes"], "sha256": row["sha256"]}
             if row["name"] == st.get("tamper_sha"):
                 body["sha256"] = "0" * 64
@@ -230,6 +254,26 @@ for _ in $(seq 1 50); do
     if curl -sf "$HUB/api/registry-sources?namespace=agentskill" >/dev/null 2>&1; then break; fi
     sleep 0.1
 done
+
+# --- N4: the stub enforces the same filters/title parsing as the real hub ---
+if curl -sf "$HUB/api/resources?kind=skill&namespace=other&status=approved" \
+    | python3 -c 'import json,sys; assert json.load(sys.stdin)["resources"] == []'; then
+    ok "N4 mock filters unknown namespace"
+else
+    bad "N4 mock filters unknown namespace"
+fi
+if curl -sf "$HUB/api/resources?kind=skill&namespace=agentskill&status=pending" \
+    | python3 -c 'import json,sys; assert json.load(sys.stdin)["resources"] == []'; then
+    ok "N4 mock filters non-approved status"
+else
+    bad "N4 mock filters non-approved status"
+fi
+if curl -sf "$HUB/api/resources/skill-knowledge-qa/manual" \
+    | python3 -c 'import json,sys; t=json.load(sys.stdin)["title"]; assert t == "知识问答（knowledge-qa）", t'; then
+    ok "N4 mock manual title strips markdown prefix"
+else
+    bad "N4 mock manual title strips markdown prefix"
+fi
 
 # --- AC-6 .. AC-9, AC-11: dry-run and registration -------------------------
 if run_hub install >"$TMP/dry-install" 2>&1; then

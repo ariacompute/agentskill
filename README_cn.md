@@ -104,11 +104,11 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 `pull` 默认写入 agent 容器的 `$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）；`--via host`
 改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认 `pull` 需要 docker 权限。旧名
 `AGENT_SKILLS_DIR` 已弃用：新变量未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
-不会静默回落到默认目录。
+不会静默回落到默认目录。告警在参数解析之后才打印，`--help` 不受影响。
 
-`install` 在复制前校验 `registry/skills.json` 每条 `url` 均以
-`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头；覆盖文件根目录或命名空间而未同步改载荷时
-会立即报错，而不是留下 pull 阶段返回 404 的手册。
+`install` / `register` / `sync` 都会在执行前校验 `registry/skills.json` 每条 `url` 均以
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头（dry-run 同样拦截）；覆盖文件根目录或命名空间
+而未同步改载荷时会立即报错，而不是留下 pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源。
 
 ## 📄 手册格式
 
@@ -199,6 +199,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 拉取落点归 `pull` 独占管理，对 agent 只读：手改会改变字节，下一次运行的 sha256 漂移检测会跳过该
 目录，`--force` 只用于按上游恢复，不是编辑通道。要改手册请改 `skills/` 后重新 `pull`；新增技能
 另建并列目录，不覆盖已下发的目录。
+
+**排障——manifest 丢失。** 归属权只认 `.agenthub-skills.json`：若该文件被删除，或由旧版本写入，
+即使目录字节与上游完全一致，也会判为 `skip-unrecorded`。请从备份恢复 manifest，或执行
+`pull --apply --force` 重新收编目录。
 
 ## 🔒 安全与权限
 

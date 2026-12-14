@@ -66,7 +66,7 @@
   | `repository` | `https://github.com/ariacompute/agentskill` |
   | `url` | `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`（目录） |
   | `tags` | 含 `skill`、`research`、技能名与需求编号 |
-  | `tools` | 与手册“允许工具”逐项一致：七项只读工具全列，只含只读工具；改动工具名/作用域必须与 agentmem 同一次改并同步本数组 |
+  | `tools` | 按 AGENTS.md 的规范顺序与手册“允许工具”逐项（含顺序）一致：七项只读工具全列，只含只读工具；改动工具名/作用域必须与 agentmem 同一次改并同步本数组 |
   | `package` / `docs` | 仓库内相对路径，必须存在 |
 
 - **SK-2.3 源配置**：`registry/agenthub-source.json` 声明 `namespace` 与 `name` 均为 `agentskill`、
@@ -75,14 +75,15 @@
   `AGENTHUB_SKILL_SOURCE_NAME` 覆盖源名。
 - **SK-3.1 安装**：`install` 把 `skills/` 复制到
   `$AGENTHUB_FILES_DIR/<namespace>/skills`（容器内），使 `file://` 端点可读；重复执行必须幂等
-  （`mkdir -p` + 覆盖复制），并打印复制的手册数。复制前必须校验载荷每条 `url` 都以
-  `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头；不一致直接报错退出（dry-run 同样校验），
-  不得让端点在 `pull` 阶段以 404 静默消失。
+  （`mkdir -p` + 覆盖复制），并打印复制的手册数。
 - **SK-3.2 注册**：`register` 以 `namespace + name` 查找源；存在则 `PUT` 整体替换，不存在则 `POST`
   创建且必须返回 `201`。dry-run 只打印请求与 payload。
 - **SK-3.3 同步**：`sync` 要求源已注册（否则报错并提示先 `register --apply`）；`--apply` 时
   `POST /api/registry-sources/{id}/sync`，并输出
   `status / imported / updated / skipped / total`。
+- **SK-3.4 URL 前缀守卫**：`install` / `register` / `sync` 在执行前统一校验载荷每条 `url` 都以
+  `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头；不一致直接报错退出（dry-run 同样校验），
+  不得让端点在 `pull` 阶段以 404 静默消失，也不得注册出 namespace 与落点脱节的源。
 
 ## 4. 拉取与落盘（SK-4）
 

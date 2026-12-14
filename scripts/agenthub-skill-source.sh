@@ -18,7 +18,9 @@ TARGET_AGENT="${AGENTHUB_SKILL_AGENT:-demo-agent}"
 AGENTHUB_CONTAINER="${AGENTHUB_CONTAINER:-agenticops-agenthub-1}"
 AGENT_CONTAINER="${AGENT_CONTAINER:-agenticops-agent-cloud-1}"
 AGENTHUB_FILES_DIR="${AGENTHUB_FILES_DIR:-/var/lib/agenthub/files}"
-CONTAINER_SKILLS_DIR="${AGENT_SKILLS_DIR:-/app/.aria/skills}"
+# The same variable the agent container resolves its shared catalog from, so pull
+# and the agent can never point at different directories.
+CONTAINER_SKILLS_DIR="${AGENT_RSI_SKILLS_DIR:-/app/.aria/skills}"
 HOST_SKILLS_DIR="${AGENTSKILL_SKILLS_DIR:-$HOME/.ariacompute/skills}"
 
 APPLY=0
@@ -58,7 +60,7 @@ Credentials come from the environment, never from a flag:
 
 Environment overrides: AGENTHUB_URL, AGENTHUB_SKILL_NAMESPACE, AGENTHUB_SKILL_SOURCE_NAME,
 AGENTHUB_SKILL_AGENT, AGENTHUB_CONTAINER, AGENT_CONTAINER, AGENTHUB_FILES_DIR,
-AGENT_SKILLS_DIR, AGENTSKILL_SKILLS_DIR.
+AGENT_RSI_SKILLS_DIR, AGENTSKILL_SKILLS_DIR.
 EOF
 }
 

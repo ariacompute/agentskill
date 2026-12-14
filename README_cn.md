@@ -61,7 +61,7 @@ install → register → sync → pull → bind-example
 | --- | --- | --- |
 | [`fault-scoping`](./skills/fault-scoping/SKILL.md) | F4-02 | 基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱做故障定界，输出四要素结论 |
 | [`joint-diagnosis`](./skills/joint-diagnosis/SKILL.md) | F4-03 | 本体定位、下游校验、历史比对三步联合诊断，判断升级还是转人工 |
-| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草待复核报告 |
+| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草报告，每个待复核字段显式标注 |
 | [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | 先判可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
 
 四份手册都是**只读**的：允许调用的工具仅为 `search_terms`、`graph_retrieve`、`read_knowledge`、
@@ -97,10 +97,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-example` 的目标 agent |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | install 与 pull 使用的容器 |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | 容器内 agenthub 文件根目录 |
-| `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录 |
+| `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录；前者即 agent 自身的目录变量 |
 
-`pull` 默认写入 agent 容器；`--via host` 改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认
-`pull` 需要 docker 权限。
+`pull` 默认写入 agent 容器的 `$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）；`--via host`
+改为写 `$AGENTSKILL_SKILLS_DIR`。只有 `install` 与默认 `pull` 需要 docker 权限。
 
 ## 📄 手册格式
 
@@ -185,6 +185,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 一致、`bytes` 给出时也一致。目标目录的 `.agenthub-skills.json` 记录
 `{name: {resource_id, sha256}}`，只有 `create` 与 `update` 会改动它。`--prune` 只删除 manifest
 里记录、且源已不再列出的目录——未记录的目录永不自动删除。目录权限 `0755`，文件 `0644`。
+
+拉取落点归 `pull` 独占管理，对 agent 只读：手改会改变字节，下一次运行的 sha256 漂移检测会跳过该
+目录，`--force` 只用于按上游恢复，不是编辑通道。要改手册请改 `skills/` 后重新 `pull`；新增技能
+另建并列目录，不覆盖已下发的目录。
 
 ## 🔒 安全与权限
 

@@ -67,7 +67,7 @@ downloads and validates each manual. Nothing is written without `--apply`.
 | `--force` | overwrite a local copy whose bytes drifted, or an unrecorded directory |
 | `--prune` | delete directories recorded in the manifest that the source no longer lists |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | container names for install and pull |
-| `AGENTHUB_FILES_DIR` / `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
+| `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
 
 Credentials come only from the environment: `AGENTHUB_API_KEY` is used as a
 bearer token when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are

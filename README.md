@@ -102,11 +102,11 @@ downloads and validates each manual. Nothing is written to disk or to agenthub w
 | `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent bound by `bind-example` |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | containers for install and pull |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | agenthub file root inside the container |
-| `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | container-side and host-side pull targets |
+| `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | container-side and host-side pull targets; the first is the agent's own catalog variable |
 
-`pull` writes into the agent container by default; `--via host` writes
-`$AGENTSKILL_SKILLS_DIR` instead. Docker access is needed only for `install` and the default
-`pull`.
+`pull` writes into the agent container by default, at `$AGENT_RSI_SKILLS_DIR` (default
+`/app/.aria/skills`); `--via host` writes `$AGENTSKILL_SKILLS_DIR` instead. Docker access is
+needed only for `install` and the default `pull`.
 
 ## 📄 Skill format
 
@@ -198,6 +198,11 @@ Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of
 manifest. `--prune` deletes only directories recorded in the manifest that the source no longer
 lists — unrecorded directories are never removed automatically. Directories are `0755` and files
 `0644`.
+
+The destination belongs to `pull` alone and is read-only for the agent. A hand edit changes the
+bytes, the sha256 drift check then skips that directory on the next run, and `--force` only
+restores it from upstream rather than serving as an edit channel. To change a manual, edit
+`skills/` and `pull` again; a new skill is a sibling directory, never a rewrite of a delivered one.
 
 ## 🔒 Security and permissions
 

@@ -106,7 +106,7 @@
   `{name: {resource_id, sha256}}`；只对 `create` / `update` 写入新记录。
 - **SK-4.6 清理**：`--prune` 只删除“manifest 有记录且上游列表已不再包含”的目录，默认关闭；
   未记录的目录永不自动删除。删除前同样校验 slug。
-- **SK-4.7 落点**：`--via container`（默认）写 `$AGENT_CONTAINER:$AGENT_SKILLS_DIR`（默认
+- **SK-4.7 落点**：`--via container`（默认）写 `$AGENT_CONTAINER:$AGENT_RSI_SKILLS_DIR`（默认
   `agenticops-agent-cloud-1:/app/.aria/skills`）；`--via host` 写 `$AGENTSKILL_SKILLS_DIR`
   （默认 `~/.ariacompute/skills`）。权限固定为目录 `0755`、文件 `0644`。
 - **SK-4.8 汇总**：dry-run 打印 `would write N skill(s) and prune M via <via>`；`--apply` 打印实际

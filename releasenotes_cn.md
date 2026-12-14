@@ -57,7 +57,7 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-example` 读
 | `--force` | 覆盖本地字节已漂移、或未记录的目录 |
 | `--prune` | 删除 manifest 里记录、但上游已不再列出的目录 |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | install 与 pull 使用的容器名 |
-| `AGENTHUB_FILES_DIR` / `AGENT_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
+| `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
 
 凭据只从环境读取：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。

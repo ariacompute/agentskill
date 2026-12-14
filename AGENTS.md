@@ -100,8 +100,9 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 ./scripts/agenthub-skill-source.sh bind-example --apply --agent <name>
 ```
 
-`--via host` 写 `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）；权限不足时改用默认的
-容器方式，而不是 `chown` 宿主机目录。
+`--via host` 写 `$AGENTSKILL_SKILLS_DIR`（默认 `~/.ariacompute/skills`）；容器侧落点由
+`$AGENT_RSI_SKILLS_DIR`（默认 `/app/.aria/skills`）决定，与 agent 读取共享目录的变量同名，两侧
+不会指向不同目录。权限不足时改用默认的容器方式，而不是 `chown` 宿主机目录。
 
 ## 验证
 

@@ -49,9 +49,12 @@ Options:
   --container NAME        agent container for --via container (default agenticops-agent-cloud-1)
   -h, --help              show this help
 
-Credentials come from the environment, never from a flag:
+Credentials come from the environment, never from a flag. Email/password wins
+when both are present, because a session has the owner bypass that pull and
+bind-skills need to see newly synced (restricted) records; an API key never has
+that bypass and is only enough for register/sync (or already-public resources):
+  AGENTHUB_EMAIL / AGENTHUB_PASSWORD  log in and keep an owner session cookie (preferred)
   AGENTHUB_API_KEY                    an ahk_... key with sources:manage and resources:read
-  AGENTHUB_EMAIL / AGENTHUB_PASSWORD  otherwise, used to log in and keep a session cookie
 
 Environment overrides: AGENTHUB_URL, AGENTHUB_SKILL_NAMESPACE, AGENTHUB_SKILL_SOURCE_NAME,
 AGENTHUB_SKILL_AGENT, AGENTHUB_CONTAINER, AGENT_CONTAINER, AGENTHUB_FILES_DIR,
@@ -169,21 +172,28 @@ ensure_auth() {
     if [ -n "$AUTH_HEADER" ] || [ -n "$COOKIE_JAR" ]; then
         return 0
     fi
-    if [ -n "${AGENTHUB_API_KEY:-}" ]; then
-        AUTH_HEADER="Authorization: Bearer $AGENTHUB_API_KEY"
-        return 0
-    fi
-    [ -n "${AGENTHUB_EMAIL:-}" ] || die "set AGENTHUB_API_KEY, or AGENTHUB_EMAIL and AGENTHUB_PASSWORD"
-    [ -n "${AGENTHUB_PASSWORD:-}" ] || die "AGENTHUB_EMAIL is set but AGENTHUB_PASSWORD is empty"
-    COOKIE_JAR="$(mktemp)"
-    local body
-    body=$(python3 - "$AGENTHUB_EMAIL" "$AGENTHUB_PASSWORD" <<'PY'
+    # Prefer an owner session when email/password are available. A new record
+    # synced from a registry source starts restricted, and an API key resolves
+    # with IsOwner=false, so pull/bind-skills cannot see it without a grant.
+    # Login keeps a session cookie whose owner bypass does see it. Fall back to
+    # the key only when no email/password were supplied (register/sync, or an
+    # already-public/granted catalogue).
+    if [ -n "${AGENTHUB_EMAIL:-}" ] || [ -n "${AGENTHUB_PASSWORD:-}" ]; then
+        [ -n "${AGENTHUB_EMAIL:-}" ] || die "AGENTHUB_PASSWORD is set but AGENTHUB_EMAIL is empty"
+        [ -n "${AGENTHUB_PASSWORD:-}" ] || die "AGENTHUB_EMAIL is set but AGENTHUB_PASSWORD is empty"
+        COOKIE_JAR="$(mktemp)"
+        local body
+        body=$(python3 - "$AGENTHUB_EMAIL" "$AGENTHUB_PASSWORD" <<'PY'
 import json, sys
 print(json.dumps({"email": sys.argv[1], "password": sys.argv[2]}))
 PY
 )
-    api_call POST /api/auth/login "$body"
-    [ "$last_status" = "200" ] || die "login failed: HTTP $last_status $last_body"
+        api_call POST /api/auth/login "$body"
+        [ "$last_status" = "200" ] || die "login failed: HTTP $last_status $last_body"
+        return 0
+    fi
+    [ -n "${AGENTHUB_API_KEY:-}" ] || die "set AGENTHUB_EMAIL and AGENTHUB_PASSWORD (preferred), or AGENTHUB_API_KEY"
+    AUTH_HEADER="Authorization: Bearer $AGENTHUB_API_KEY"
 }
 
 require_ok() {
@@ -519,12 +529,16 @@ PY
             while IFS=$'\t' read -r name _ _ action; do
                 case "$action" in
                     create|update)
-                        docker exec "$AGENT_CONTAINER" chmod 0755 "$CONTAINER_SKILLS_DIR/$name"
-                        docker exec "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/$name/SKILL.md"
+                        # docker cp preserves the host uid (often 1000) while the
+                        # agent container runs as a different uid (10001 here); the
+                        # container user cannot chmod files it does not own, so set
+                        # the modes as root inside the container.
+                        docker exec -u root "$AGENT_CONTAINER" chmod 0755 "$CONTAINER_SKILLS_DIR/$name"
+                        docker exec -u root "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/$name/SKILL.md"
                         ;;
                 esac
             done <"$plan"
-            docker exec "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/.agenthub-skills.json"
+            docker exec -u root "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/.agenthub-skills.json"
         else
             while IFS=$'\t' read -r name _ _ action; do
                 case "$action" in
@@ -543,7 +557,7 @@ PY
         if [ "$VIA" = container ]; then
             docker cp "$TMP_DIR/manifest.new.json" "$AGENT_CONTAINER:$CONTAINER_SKILLS_DIR/.agenthub-skills.json" \
                 || die "docker cp failed; is $AGENT_CONTAINER running?"
-            docker exec "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/.agenthub-skills.json"
+            docker exec -u root "$AGENT_CONTAINER" chmod 0644 "$CONTAINER_SKILLS_DIR/.agenthub-skills.json"
         else
             install -m 0644 "$TMP_DIR/manifest.new.json" "$HOST_SKILLS_DIR/.agenthub-skills.json" \
                 || die "cannot write the manifest into $HOST_SKILLS_DIR"
@@ -580,7 +594,11 @@ cmd_bind() {
     local agents="$TMP_DIR/agents.tsv" agent_id=""
     list_resources "$agents" "kind=agent"
     agent_id=$(awk -F'\t' -v want="$TARGET_AGENT" '$1 == want { print $2; exit }' "$agents")
-    [ -n "$agent_id" ] || die "agent $TARGET_AGENT not found; pass --agent with the resource name"
+    if [ -z "$agent_id" ]; then
+        note "available agent resource names (use one with --agent):" >&2
+        cut -f1 "$agents" | sed '/^$/d' | sed 's/^/  - /' >&2
+        die "agent $TARGET_AGENT not found; pass --agent with the resource name"
+    fi
 
     api_call GET "/api/resources/$agent_id"
     require_ok "read agent $TARGET_AGENT"

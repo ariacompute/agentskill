@@ -77,16 +77,26 @@ install → register → sync → pull → bind-skills
 容器侧 `pull` 需要 `docker` 权限。
 
 ```bash
-export AGENTHUB_URL=http://localhost:3500
-export AGENTHUB_API_KEY=ahk_...  # 或 AGENTHUB_EMAIL + AGENTHUB_PASSWORD
+# 两个入口指向同一后端；公网地址经 tunnel 转发。
+export AGENTHUB_URL=http://localhost:3500  # 或 https://agenthubtest.ariacompute.com
+# 优先用 owner 登录：新同步的记录是 restricted，只有 owner 会话能为 pull/bind-skills 看见它们
+# （API key 不行）。
+export AGENTHUB_EMAIL=<bootstrap-admin-email>
+export AGENTHUB_PASSWORD=<bootstrap-admin-password>
+# 只用 register/sync 时 AGENTHUB_API_KEY=ahk_... 也够。
 
+# 必须在**本仓库根目录**启动，好让 registry/skills.json 可被访问；agenthub 容器会回访
+# http://host.docker.internal:8099/registry/skills.json。
 python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 ./scripts/agenthub-skill-source.sh install --apply
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
-./scripts/agenthub-skill-source.sh bind-skills --apply --agent demo-agent
+./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
 ```
+
+`--agent` 匹配的是 `kind=agent` 资源的 **name**（不是 id，也不是容器名）。用真实名字，比如
+`agenttest`；种子 agent 的 name 是 `aria-agent-cloud`（`demo-agent` 只是它的 id）。找不到时脚本会列出可用名字。
 
 | 命令 | 含义 |
 | --- | --- |
@@ -104,7 +114,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | --- | --- | --- |
 | `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub 地址 |
 | `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | 注册源与记录的命名空间 |
-| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-skills` 的目标 agent |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | `bind-skills` 的目标 agent 资源 **name**（请传真实名字） |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | install 与 pull 使用的容器 |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | 容器内 agenthub 文件根目录 |
 | `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | 容器侧与主机侧拉取目录；前者即 agent 自身的目录变量 |
@@ -219,8 +229,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 - **人工在环**：`ai_generated` 与 `requires_human_confirm` 恒为 true；低置信度结论交给人工，
   不当作既定事实。
 - **输出不带密**：不含凭据、令牌、内网地址与个人隐私。
-- **凭据只从环境读**：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
-  `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
+- **凭据只从环境读**：用 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，
+  退出（含失败）即删除。两种凭据都存在时优先用邮箱/密码；只有缺少邮箱/密码时才把
+  `AGENTHUB_API_KEY` 作为 bearer token。这样安排是因为 agenthub 解析 API key 时 `IsOwner=false`，
+  key 看不到新同步的（restricted）记录，无法用于 `pull`/`bind-skills`。
 
 | 子命令 | 需要的权限 |
 | --- | --- |

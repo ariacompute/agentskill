@@ -14,6 +14,7 @@ TMP="$(mktemp -d)"
 SERVER_PID=""
 HUB=""
 DEST="$TMP/dest"
+OWNER_DEST="$TMP/owner-dest"
 pass=0
 fail=0
 
@@ -33,6 +34,14 @@ trap cleanup EXIT
 
 run_hub() {
     AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$DEST" \
+        "$SCRIPT" "$@"
+}
+run_owner_hub() {
+    # Owner path: email/password set alongside a key, so this also proves the
+    # login branch takes precedence. Uses an isolated destination.
+    AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
+        AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+        AGENTSKILL_SKILLS_DIR="$OWNER_DEST" \
         "$SCRIPT" "$@"
 }
 set_state() {
@@ -216,6 +225,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         st = state()
+        if path == "/api/auth/login":
+            # A session cookie marks an owner principal, which is what the
+            # script needs to see newly synced (restricted) records.
+            st["logins"] = st.get("logins", 0) + 1
+            save(st)
+            body = json.dumps({"user": {"id": "owner", "name": "Owner"}}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", "agenthub_session=owner-session; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/registry-sources":
             sources = st.get("sources", [])
             src = {"id": "src-%d" % (len(sources) + 1),
@@ -442,6 +464,32 @@ PY
 else
     bad "AC-15 repeated bind has no duplicates"
 fi
+
+# --- Owner login precedence: pull/bind work with email/password, not just key
+# The script prefers email/password so pull/bind-skills get the owner bypass
+# that newly synced (restricted) records need. Prove both: the login is issued
+# even with an API key set, and the full pull/bind chain completes.
+set_state 'logins=0'
+if run_owner_hub pull --via host --apply >"$TMP/owner-login-pull" 2>&1; then
+    if cmp -s "$OWNER_DEST/fault-scoping/SKILL.md" "$ROOT/skills/fault-scoping/SKILL.md"; then
+        ok "owner-login pull wrote real manuals"
+    else
+        bad "owner-login pull wrote real manuals"
+    fi
+else
+    bad "owner-login pull applied"
+fi
+if run_owner_hub bind-skills --apply >"$TMP/owner-login-bind" 2>&1; then
+    expect_contains "$TMP/owner-login-bind" "agent demo-agent updated" "owner-login bind applied"
+else
+    bad "owner-login bind applied"
+fi
+# Both commands set an API key too; two logins prove email/password won.
+if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1], encoding="utf-8")).get("logins") == 2
+PY
+then ok "email/password takes precedence over API key (login used twice)"; else bad "email/password takes precedence over API key"; fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

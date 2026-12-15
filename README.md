@@ -33,7 +33,7 @@ packaged as an agenthub registry source and pulled into an agent's skill directo
 
 **Operations**
 
-- [🧱 Requirements](#-requirements)
+- [🧱 Prerequisites and compatibility](#-prerequisites-and-compatibility)
 - [🧪 Verification](#-verification)
 - [📝 License](#-license)
 - [🤝 Engineering conventions](#-engineering-conventions)
@@ -81,16 +81,27 @@ Prerequisites: a reachable agenthub (port 3500 by default) with registry-source 
 for the default container-side `pull`.
 
 ```bash
-export AGENTHUB_URL=http://localhost:3500
-export AGENTHUB_API_KEY=ahk_...  # or AGENTHUB_EMAIL + AGENTHUB_PASSWORD
+# Either entry point reaches the same backend; the public URL goes through the tunnel.
+export AGENTHUB_URL=http://localhost:3500  # or https://agenthubtest.ariacompute.com
+# Owner login is preferred: newly synced records are restricted, and only an
+# owner session can see them for pull/bind-skills (an API key cannot).
+export AGENTHUB_EMAIL=<bootstrap-admin-email>
+export AGENTHUB_PASSWORD=<bootstrap-admin-password>
+# AGENTHUB_API_KEY=ahk_... is enough for register/sync only.
 
+# Start it from THIS repository root so registry/skills.json is served (the file lives here);
+# the agenthub container fetches http://host.docker.internal:8099/registry/skills.json.
 python3 -m http.server 8099 --bind 0.0.0.0  # internal network only
 ./scripts/agenthub-skill-source.sh install --apply
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
-./scripts/agenthub-skill-source.sh bind-skills --apply --agent demo-agent
+./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
 ```
+
+`--agent` matches a `kind=agent` resource **name** (not its id, nor the container name). Use a
+real name such as `agenttest`; the seed agent's name is `aria-agent-cloud` (`demo-agent` is only
+its id). When the name is not found the script lists the available names.
 
 | Command | Meaning |
 | --- | --- |
@@ -109,7 +120,7 @@ downloads and validates each manual. Nothing is written to disk or to agenthub w
 | --- | --- | --- |
 | `AGENTHUB_URL` / `--hub-url` | `http://localhost:3500` | agenthub base URL |
 | `AGENTHUB_SKILL_NAMESPACE` / `--namespace` | `agentskill` | registry namespace for the source and records |
-| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent bound by `bind-skills` |
+| `AGENTHUB_SKILL_AGENT` / `--agent` | `demo-agent` | agent resource **name** bound by `bind-skills` (pass a real name) |
 | `AGENTHUB_CONTAINER` / `AGENT_CONTAINER` | `agenticops-agenthub-1` / `agenticops-agent-cloud-1` | containers for install and pull |
 | `AGENTHUB_FILES_DIR` | `/var/lib/agenthub/files` | agenthub file root inside the container |
 | `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | `/app/.aria/skills` / `~/.ariacompute/skills` | container-side and host-side pull targets; the first is the agent's own catalog variable |
@@ -148,9 +159,9 @@ Each skill is one `SKILL.md` with three shapes that different consumers rely on:
    first non-empty line as the description.
 2. The body has **one numbered step list**, 8–10 steps, each under 200 characters. No unordered
    `-` steps: agenthub parses numbered lines as the step sequence.
-3. Everything else lives in tables — metadata, confidence and degradation, safety rules. No
-   long prose sections. The one exception is a single fenced `json` output example; it is not a
-   step and agenthub's step parser ignores code blocks entirely.
+3. Everything else lives in tables — metadata, confidence and degradation, safety red lines. No
+   long prose sections. The one exception is a single output-contract fenced `json` example
+   block; it is not a step and agenthub's step parser ignores code blocks entirely.
 
 The directory name is the skill name. Renaming a slug means updating `name`, `url`, `package`
 and `docs` in `registry/skills.json` in the same change, or `pull` will write a directory that no
@@ -237,9 +248,11 @@ deleted, or was written by an older version, existing directories are all classi
 - **Human in the loop**: `ai_generated` and `requires_human_confirm` are always true; a
   low-confidence conclusion is handed to a human instead of being presented as fact.
 - **No secrets in output**: no credentials, tokens, internal addresses or personal data.
-- **Credentials come from the environment only**: `AGENTHUB_API_KEY` is used as a bearer token
-  when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are exchanged for a session
-  cookie in a temporary file that is removed on exit, including on failure.
+- **Credentials come from the environment only**: `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are
+  exchanged for a session cookie in a temporary file that is removed on exit, including on
+  failure. Email/password wins when both credential forms are set; `AGENTHUB_API_KEY` is used as a
+  bearer token only as a fallback. This order is deliberate: agenthub resolves an API key with
+  `IsOwner=false`, so a key cannot see newly synced (restricted) records for `pull`/`bind-skills`.
 
 | Subcommand | Permission |
 | --- | --- |
@@ -253,7 +266,7 @@ deleted, or was written by an older version, existing directories are all classi
 
 </div>
 
-## 🧱 Requirements
+## 🧱 Prerequisites and compatibility
 
 - agenthub with registry source management and `GET /api/resources/{id}/manual`.
 - `bash`, `curl` and `python3` on the machine that runs the script.

@@ -63,14 +63,14 @@ install → register → sync → pull → bind-skills
 | Skill | Requirement | What it answers |
 | --- | --- | --- |
 | [`fault-scoping`](./skills/fault-scoping/SKILL.md) | F4-02 | Scopes a fault from stored alerts, asset records, metrics and logs plus AgentMem's read-only graph; returns a four-part conclusion |
-| [`joint-diagnosis`](./skills/joint-diagnosis/SKILL.md) | F4-03 | Runs ontology lookup, downstream validation and history comparison, then decides escalate or hand over |
-| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | Drafts incident and inspection reports from the stored timeline and evidence, marking every field that needs review |
-| [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | Checks answerability first, then answers with `concept_id@version#content_hash` citations |
+| [`joint-diagnosis`](./skills/joint-diagnosis/SKILL.md) | F4-03 | Runs the three steps of ontology lookup, downstream validation and history comparison, then decides escalate or hand over |
+| [`report-draft`](./skills/report-draft/SKILL.md) | F4-01 | Drafts fault reports and inspection reports in their two section types from the stored timeline and evidence, marking every field that needs review |
+| [`knowledge-qa`](./skills/knowledge-qa/SKILL.md) | F4-04 | Checks answerability first and, when answerable, answers with `concept_id@version#content_hash` citations |
 
 All four are **read-only**: the only tools they may call are `search_terms`, `graph_retrieve`,
 `read_knowledge`, `query`, `neighbors`, `path` and `check_answerable`. The seven tools apply to
 all four manuals and match each manual's "allowed tools" table and the `tools` array in
-`registry/skills.json`. `check_answerable` is a general graph tool, not a knowledge-QA-only one.
+`registry/skills.json` item for item. `check_answerable` is a general graph tool, not a knowledge-QA-only one.
 They never dispatch work, change configuration, restart or scale a service, write knowledge or
 the graph, run computations or rebuild an index.
 
@@ -132,10 +132,11 @@ the script honours it with a warning when `AGENT_RSI_SKILLS_DIR` is unset, and w
 ignored when both are set — never silently falling back to the default directory. The warning is
 emitted after argument parsing, so `--help` stays clean.
 
-`install`, `register` and `sync` all verify before acting that every `url` in
+All five subcommands verify before acting that every `url` in
 `registry/skills.json` starts with `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` (dry runs too).
-Overriding the files root or the namespace without updating the payload fails fast rather than
-producing manuals that return 404 on pull or a source whose namespace diverges from its endpoint.
+A trailing slash on `AGENTHUB_FILES_DIR` is normalised first. Overriding the files root or the
+namespace without updating the payload fails fast rather than producing manuals that return 404 on
+pull or a source whose namespace diverges from its endpoint.
 
 ## 📄 Skill format
 
@@ -223,6 +224,12 @@ manual and decides what to do with the local copy:
 | Local sha256 equals the manifest record, upstream changed | `update` |
 | Local sha256 drifted from the manifest | `skip-drift`; `--force` overwrites |
 
+If the approved listing is empty, `pull` also inspects the registry source; when its
+`last_sync_count` is greater than zero it exits non-zero with an error instead of reporting
+"nothing to pull", because the current identity cannot see the synced records (for example an API
+key, which has `IsOwner=false`, instead of an owner session) or none are approved. If that source
+lookup itself is refused, `pull` prints a warning before returning.
+
 Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of at most
 256 KiB, the response `sha256`, and `bytes` when supplied. The destination records
 `{name: {resource_id, sha256}}` in `.agenthub-skills.json`; only `create` and `update` change the
@@ -253,6 +260,8 @@ deleted, or was written by an older version, existing directories are all classi
   failure. Email/password wins when both credential forms are set; `AGENTHUB_API_KEY` is used as a
   bearer token only as a fallback. This order is deliberate: agenthub resolves an API key with
   `IsOwner=false`, so a key cannot see newly synced (restricted) records for `pull`/`bind-skills`.
+  If the login fails while an API key is also set, `register`/`sync` warn and fall back to the key;
+  `pull`/`bind-skills` still fail so a visibility problem is never hidden.
 
 | Subcommand | Permission |
 | --- | --- |
@@ -279,15 +288,22 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-`make verify` runs `bash -n` plus `tests/acceptance.sh`, a self-contained suite with a local
-agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
+`make verify` runs `bash -n` plus `tests/acceptance.sh` (66 checks), a self-contained suite with a
+local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
 (four records, unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
-no front matter) and the pull branches for create, idempotence, tampered digests, drift,
-`--force`, `--prune`, unrecorded directories and 404 manuals. CI runs the same command:
+no front matter), the URL guard on all five subcommands, trailing-slash normalisation, restricted
+visibility (API key cannot see restricted records; owner session can pull/bind them), the
+empty-listing guard, login-failure fallback for `register`/`sync`, and the pull branches for create,
+idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded directories and 404 manuals.
+CI runs the same command:
 
 ```bash
 make verify
 ```
+
+With Docker available, `make verify-docker` runs `tests/docker-smoke.sh` (12 checks) against two
+throwaway non-root containers and exercises the real `install --apply` (`docker exec` / `docker cp`)
+and container-side `pull --apply` (`docker cp` plus `docker exec -u root chmod`) command bodies.
 
 Individual offline checks (the format guard below prints `ok`):
 

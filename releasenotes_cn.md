@@ -62,11 +62,15 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读�
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
 | `AGENT_SKILLS_DIR`（已弃用） | `AGENT_RSI_SKILLS_DIR` 的旧别名：新变量未设置时兼容读取并告警；两者都设置时告警并忽略旧名；告警在参数解析后打印，`--help` 保持干净 |
 
-`install` / `register` / `sync` 都会拒绝 `url` 前缀与
-`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 不符的载荷，dry-run 同样拦截。
+全部五个子命令都会拒绝 `url` 前缀与
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 不符的载荷，dry-run 同样拦截；
+`AGENTHUB_FILES_DIR` 末尾多余的斜杠先规范化。
 
-凭据只从环境读取：有 `AGENTHUB_API_KEY` 时作为 bearer token；否则用 `AGENTHUB_EMAIL` 与
-`AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，退出（含失败）即删除。
+凭据只从环境读取。同时设置 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 时优先登录换取 owner 会话
+（即使也设置了 `AGENTHUB_API_KEY`），会话 cookie 写在临时文件里，退出（含失败）即删除；因为
+API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHUB_API_KEY` 仅在缺少邮箱/
+密码时作为兜底；登录失败且同时有 key 时，`register`/`sync` 告警并回落到 key，`pull`/`bind-skills`
+仍直接失败，不掩盖可见性问题。
 
 | 子命令 | 需要的权限 |
 | --- | --- |
@@ -77,6 +81,9 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读�
 ## 五、pull 行为
 
 - 只读取命名空间内已批准的 `kind=skill` 记录，每页 100 条。
+- 已批准列表为空时，脚本还会查询注册源；若其 `last_sync_count` 大于 0，直接报错并以非零退出，
+  而不是打印“nothing to pull”返回 0（凭据不对、记录为 restricted 或均未批准）。源查询被拒绝时
+  先打印告警再返回。
 - 逐条 `GET /api/resources/{id}/manual`；非 200 一律跳过并打印 HTTP 状态。404 表示该记录没有
   可读手册，或镜像尚未包含该路由。
 - 写盘前校验：名称是安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、`sha256` 与响应
@@ -107,7 +114,18 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读�
 脚本硬约束，以及离线验证块；`requirements.md` 定义 SK-1 – SK-7 与验收项；`task.md` 保留交付
 基线、实测摘要与未完成事项。
 
-## 八、前置与兼容性
+## 八、Breaking changes
+
+- **`bind-example` 已更名为 `bind-skills`**（`95ec881`，v1.1.0）。不保留别名，旧子命令会以
+  `error: unknown argument: bind-example (try --help)` 失败；请把脚本、CI 与文档中的调用改为
+  `bind-skills`。`--agent` 现按 agent 资源 **name** 匹配（不再按 id），未命中时列出可用名称并
+  以非零退出。
+- **凭据优先级反转**（`e9fa909`，v1.1.1）。同时设置 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 时，
+  即使也设置了 `AGENTHUB_API_KEY`，脚本仍先登录换取 owner 会话；因为 API key 的
+  `IsOwner=false`，在 `pull`/`bind-skills` 中看不到新同步的 restricted 记录。
+  `AGENTHUB_API_KEY` 仅在未提供邮箱密码时作为兜底（以及 `register`/`sync` 登录失败后的回落）。
+
+## 九、前置与兼容性
 
 - 可达的 agenthub（默认 3500 端口），包含注册源管理与 `GET /api/resources/{id}/manual`。
 - `install` 与默认的容器侧 `pull` 需要 `docker` 权限；脚本需要 `bash`、`curl` 与 `python3`。
@@ -115,11 +133,14 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读�
   `registry/skills.json`。
 - 旧镜像没有 `/manual` 时一律 404，`pull` 会跳过全部技能；需先升级镜像。
 
-## 九、验证
+## 十、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（46 项，内置本地 agenthub 替身，
-覆盖三处 URL 守卫、弃用告警时序、替身的 namespace/status 过滤与标题解析，以及漂移、`--force`、
-`--prune`、未记录、摘要篡改与 404 分支）。离线检查包括两份 registry JSON 解析和四份手册的格式
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（66 项，内置带身份语义的本地
+agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
+过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫、
+`register`/`sync` 登录失败回落，以及漂移、`--force`、`--prune`、未记录、摘要篡改与 404 分支）。
+有 Docker 时可跑 `make verify-docker`（12 项，可选），在一次性非 root 容器里实测
+`install --apply` 与容器侧 `pull --apply` 的 docker 命令本体。离线检查包括两份 registry JSON 解析和四份手册的格式
 守卫（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter、
 工具按规范顺序）。脚本行为
 由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的 dry-run 会打印

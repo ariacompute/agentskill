@@ -85,7 +85,7 @@ export AGENTHUB_EMAIL=<bootstrap-admin-email>
 export AGENTHUB_PASSWORD=<bootstrap-admin-password>
 # 只用 register/sync 时 AGENTHUB_API_KEY=ahk_... 也够。
 
-# 必须在**本仓库根目录**启动，好让 registry/skills.json 可被访问；agenthub 容器会回访
+# 在**本仓库根目录**启动，好让 registry/skills.json 可被访问；agenthub 容器会回访
 # http://host.docker.internal:8099/registry/skills.json。
 python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 ./scripts/agenthub-skill-source.sh install --apply
@@ -124,9 +124,10 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 `AGENT_SKILLS_DIR` 已弃用：`AGENT_RSI_SKILLS_DIR` 未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
 不会静默回落到默认目录。告警在参数解析之后才打印，`--help` 不受影响。
 
-`install` / `register` / `sync` 都会在执行前校验 `registry/skills.json` 每条 `url` 均以
-`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头（dry-run 同样拦截）；覆盖文件根目录或命名空间
-而未同步改载荷时会立即报错，而不是留下 pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源。
+全部五个子命令都会在执行前校验 `registry/skills.json` 每条 `url` 均以
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头（dry-run 同样拦截）；`AGENTHUB_FILES_DIR`
+末尾多余的斜杠会先被规范化。覆盖文件根目录或命名空间而未同步改载荷时会立即报错，而不是留下
+pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源。
 
 ## 📄 手册格式
 
@@ -209,6 +210,11 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | 本地 sha256 等于 manifest 记录、上游已变 | `update` |
 | 本地 sha256 与 manifest 不一致 | `skip-drift`；`--force` 才覆盖 |
 
+若已批准列表为空，`pull` 还会检查注册源：当其 `last_sync_count` 大于 0 时直接以非零退出并报错，
+而不是打印“nothing to pull”后返回 0——这通常说明当前身份看不到已同步记录（例如用了
+`IsOwner=false` 的 API key 而不是 owner 会话），或记录都未批准。若该源查询本身被拒绝，
+`pull` 会先打印告警再返回。
+
 写盘前，`pull` 会校验：安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256`
 一致、`bytes` 给出时也一致。目标目录的 `.agenthub-skills.json` 记录
 `{name: {resource_id, sha256}}`，只有 `create` 与 `update` 会改动它。`--prune` 只删除 manifest
@@ -219,7 +225,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 另建并列目录，不覆盖已下发的目录。
 
 **排障——manifest 丢失。** 归属权只认 `.agenthub-skills.json`：若该文件被删除，或由旧版本写入，
-即使目录字节与上游完全一致，也会判为 `skip-unrecorded`。请从备份恢复 manifest，或执行
+所有已存在目录即使字节与上游完全一致，也会判为 `skip-unrecorded`。请从备份恢复 manifest，或执行
 `pull --apply --force` 重新收编目录。
 
 ## 🔒 安全与权限
@@ -232,7 +238,8 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 - **凭据只从环境读**：用 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，
   退出（含失败）即删除。两种凭据都存在时优先用邮箱/密码；只有缺少邮箱/密码时才把
   `AGENTHUB_API_KEY` 作为 bearer token。这样安排是因为 agenthub 解析 API key 时 `IsOwner=false`，
-  key 看不到新同步的（restricted）记录，无法用于 `pull`/`bind-skills`。
+  key 看不到新同步的（restricted）记录，无法用于 `pull`/`bind-skills`。若同时设置了 API key 且登录
+  失败，`register`/`sync` 会告警并回落到 key；`pull`/`bind-skills` 仍直接失败，不掩盖可见性问题。
 
 | 子命令 | 需要的权限 |
 | --- | --- |
@@ -259,14 +266,20 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 
 ## 🧪 验证
 
-`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（内置本地 agenthub 替身的自包含验收套件），
-覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、
-正文不超过 256 KiB、无 front matter），以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、
-`--prune`、未记录目录与 404 分支；CI 跑同一条命令：
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（66 项，内置本地 agenthub 替身的自包含
+验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
+单步不足 200 字、正文不超过 256 KiB、无 front matter）、五个子命令的 URL 守卫、尾斜杠规范化、
+restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、空列表守卫、
+`register`/`sync` 登录失败回落，以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
+未记录目录与 404 分支；CI 跑同一条命令：
 
 ```bash
 make verify
 ```
+
+有 Docker 时可跑 `make verify-docker`（`tests/docker-smoke.sh`，12 项）：用两个一次性非 root
+容器实测 `install --apply`（`docker exec` / `docker cp`）与容器侧 `pull --apply`
+（`docker cp` 加 `docker exec -u root chmod`）的命令本体。
 
 单独的离线检查（下方格式守卫输出 `ok`）：
 

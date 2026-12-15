@@ -3,7 +3,8 @@
 > 实施与验证记录。当前状态：**SK-1 – SK-7 已交付并验收**（4 份手册 + 2 份注册载荷 + 1 个脚本 +
 > 文档 + 自动化测试）。AC-10 – AC-17 已在真实 agenthub 控制面与契约替身上执行完毕。
 > 评估基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`，评估时工作树干净；
-> 完整度评估发现 1 – 8 已由修复提交 `1748565` 落地（见 §5），本轮修复残留发现 N1 – N6。
+> 完整度评估发现 1 – 8 已由修复提交 `1748565` 落地（见 §5），残留发现 N1 – N6 已由 `8b4b973`
+> 修复；v4 评估的 M1 – M7 与 §6 残留条目已在本轮修复（见 §5 末行）。
 
 ## 1. 交付物
 
@@ -51,6 +52,7 @@
 | T13 | 状态文档与格式契约（发现 6 / 8） | 完成 | 本文件状态更新；SK-1.5 显式允许输出示例代码块 |
 | T14 | 自动化测试与 CI（发现 7） | 完成 | `tests/acceptance.sh` + `make verify` + GitHub Actions |
 | T15 | 修复残留发现 N1 – N6 | 完成 | `make verify` 46/46：三处 URL 守卫、`--help` 无告警、工具顺序相等、替身过滤与标题解析、README 排障说明 |
+| T16 | 修复 v4 发现 M1 – M7 与 v3 残留 | 完成 | `make verify` 66/66：空列表守卫、Breaking changes 节、登录失败回落、身份可见性替身与断言、`make verify-docker` 12/12、全子命令 URL 守卫、尾斜杠规范化、守卫文案去 install 主语 |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -92,9 +94,17 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 
 仍未覆盖：
 
-- `install --apply` 的 `docker exec` / `docker cp` 两条命令本体（评估发现 9，沙箱无 docker）；
-  已用等价文件落位覆盖 `file://` 端点语义。
 - `shellcheck`：本机未安装，仅 `bash -n`。
+
+v4 修复验证（2026-12-15）：
+
+- `make verify`：66/66 通过（原 46 项 + 20 项新增断言：五个子命令 URL 守卫、尾斜杠规范化、
+  守卫文案、restricted 可见性、空列表守卫、登录失败回落、半套凭据）。
+- `make verify-docker`：12/12 通过。用一次性非 root（uid 10001）容器与 Docker volume 实测
+  `install --apply` 的 `docker exec` / `docker cp` 与容器侧 `pull --apply` 的 `docker cp` +
+  `docker exec -u root chmod`；容器用户可读、权限 0755/0644，二次 pull 读取 manifest 幂等。
+  同时确认 `docker cp` 保留宿主 uid（1000），非 root 用户的 `chmod` 会在旧实现上 EACCES，
+  因此保留 `-u root` 变体并已实测。
 
 ## 4. 未完成与风险
 
@@ -120,3 +130,4 @@ JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 | 2026-12-14 | 补记历史改动：`c155b78` 的提交说明只写了限制条目顺序，其实际 diff 还把脚本变量 `AGENT_SKILLS_DIR` 更名为 `AGENT_RSI_SKILLS_DIR` 并同步四份文档；本轮补弃用说明与兼容告警，不改写既有提交 |
 | 2026-12-14 | 修复完整度评估发现 1 – 8：工具白名单三方对齐、旧变量告警、`install` URL 前缀守卫、`skip-unrecorded` 可达、状态文档更新、`tests/acceptance.sh` + `make verify` + CI、SK-1.5 代码块豁免 |
 | 2026-12-14 | 修复残留发现 N1 – N6：URL 守卫覆盖 `register`/`sync`、基线措辞、`tools` 规范顺序、替身契约收紧、manifest 排障说明、弃用告警后移；`make verify` 46/46 |
+| 2026-12-15 | 修复 v4 发现 M1 – M7：`pull` 空列表查 `last_sync_count` 显式报错；两份发布说明新增 `Breaking changes`；`register`/`sync` 登录失败回落 API key；替身与断言补 restricted 身份可见性；新增可选 `tests/docker-smoke.sh` / `make verify-docker` 实测 docker 本体；守卫文案去 install 主语；全部子命令跑 URL 守卫；`AGENTHUB_FILES_DIR` 尾斜杠规范化；`make verify` 66/66 |

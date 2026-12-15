@@ -54,7 +54,8 @@ when both are present, because a session has the owner bypass that pull and
 bind-skills need to see newly synced (restricted) records; an API key never has
 that bypass and is only enough for register/sync (or already-public resources):
   AGENTHUB_EMAIL / AGENTHUB_PASSWORD  log in and keep an owner session cookie (preferred)
-  AGENTHUB_API_KEY                    an ahk_... key with sources:manage and resources:read
+  AGENTHUB_API_KEY                    an ahk_... key with sources:manage and resources:read;
+                                      register/sync fall back to it when login fails
 
 Environment overrides: AGENTHUB_URL, AGENTHUB_SKILL_NAMESPACE, AGENTHUB_SKILL_SOURCE_NAME,
 AGENTHUB_SKILL_AGENT, AGENTHUB_CONTAINER, AGENT_CONTAINER, AGENTHUB_FILES_DIR,
@@ -135,6 +136,11 @@ case "$VIA" in
     *) die "--via must be container or host, got: $VIA" ;;
 esac
 HUB_URL="${HUB_URL%/}"
+# Normalise the files root so a trailing slash cannot make install and the URL
+# guard disagree about the same directory.
+while [ "$AGENTHUB_FILES_DIR" != "/" ] && [ "${AGENTHUB_FILES_DIR%/}" != "$AGENTHUB_FILES_DIR" ]; do
+    AGENTHUB_FILES_DIR="${AGENTHUB_FILES_DIR%/}"
+done
 
 # Argument parsing is done: warn only for a real subcommand so --help and usage
 # errors keep stderr clean.
@@ -189,8 +195,26 @@ print(json.dumps({"email": sys.argv[1], "password": sys.argv[2]}))
 PY
 )
         api_call POST /api/auth/login "$body"
-        [ "$last_status" = "200" ] || die "login failed: HTTP $last_status $last_body"
-        return 0
+        if [ "$last_status" = "200" ]; then
+            return 0
+        fi
+        local login_error="HTTP $last_status $last_body"
+        rm -f "$COOKIE_JAR"
+        COOKIE_JAR=""
+        # register/sync can still finish with the API key when the owner login
+        # is rejected (expired/wrong password alongside a key in CI). pull and
+        # bind-skills keep failing: an API key cannot see restricted records.
+        case "$SUBCOMMAND" in
+            register|sync)
+                if [ -n "${AGENTHUB_API_KEY:-}" ]; then
+                    printf 'warning: login failed: %s; falling back to AGENTHUB_API_KEY for %s\n' \
+                        "$login_error" "$SUBCOMMAND" >&2
+                    AUTH_HEADER="Authorization: Bearer $AGENTHUB_API_KEY"
+                    return 0
+                fi
+                ;;
+        esac
+        die "login failed: $login_error"
     fi
     [ -n "${AGENTHUB_API_KEY:-}" ] || die "set AGENTHUB_EMAIL and AGENTHUB_PASSWORD (preferred), or AGENTHUB_API_KEY"
     AUTH_HEADER="Authorization: Bearer $AGENTHUB_API_KEY"
@@ -248,7 +272,7 @@ print(",".join(str(s.get("name", "?")) for s in skills
 PY
 ) || die "cannot parse $REGISTRY_FILE"
     if [ -n "$bad" ]; then
-        die "registry/skills.json url(s) for [$bad] do not start with '$expected'; install would populate a different directory and /manual would 404. Align AGENTHUB_FILES_DIR / --namespace with the payload, or update the payload urls."
+        die "registry/skills.json url(s) for [$bad] do not start with '$expected'; the payload endpoints point at a different directory from the one install populates, so /manual would 404. Align AGENTHUB_FILES_DIR / --namespace with the payload, or update the payload urls."
     fi
 }
 
@@ -371,7 +395,37 @@ skill_file_sha() {
     fi
 }
 
+# An empty approved listing is only legitimate when the source has never
+# synced anything. If last_sync_count > 0, the current identity cannot see the
+# records (an API key resolves with IsOwner=false, records are restricted) or
+# none are approved; returning 0 with "nothing to pull" would hide that mistake.
+check_empty_listing() {
+    api_call GET "/api/registry-sources?namespace=$NAMESPACE"
+    if [ "$last_status" != "200" ]; then
+        printf 'warning: cannot inspect registry source %s/%s to verify an empty listing: HTTP %s\n' \
+            "$NAMESPACE" "$SOURCE_NAME" "$last_status" >&2
+        return 0
+    fi
+    local count
+    count=$(printf '%s' "$last_body" | python3 -c '
+import json, sys
+ns, name = sys.argv[1], sys.argv[2]
+try:
+    body = json.load(sys.stdin)
+except Exception:
+    body = {}
+for s in body.get("sources") or []:
+    if s.get("namespace") == ns and s.get("name") == name:
+        print(int(s.get("last_sync_count") or 0))
+        break
+' "$NAMESPACE" "$SOURCE_NAME")
+    if [ -n "$count" ] && [ "$count" -gt 0 ]; then
+        die "registry source $NAMESPACE/$SOURCE_NAME reports last_sync_count=$count but the approved skill listing is empty; the current credentials cannot see those records (an API key has IsOwner=false and cannot see restricted records) or none are approved. Check credentials/authorization; use AGENTHUB_EMAIL/AGENTHUB_PASSWORD for an owner session."
+    fi
+}
+
 cmd_pull() {
+    check_payload_url_consistency
     ensure_auth
     TMP_DIR="$(mktemp -d)"
     local listing="$TMP_DIR/upstream.tsv" plan="$TMP_DIR/plan.tsv"
@@ -379,6 +433,7 @@ cmd_pull() {
 
     list_resources "$listing" "kind=skill&namespace=$NAMESPACE&status=approved"
     if [ ! -s "$listing" ]; then
+        check_empty_listing
         note "no approved skill records in namespace $NAMESPACE; nothing to pull"
         return 0
     fi
@@ -586,6 +641,7 @@ PY
 }
 
 cmd_bind() {
+    check_payload_url_consistency
     ensure_auth
     TMP_DIR="$(mktemp -d)"
     local skills="$TMP_DIR/skills.tsv"

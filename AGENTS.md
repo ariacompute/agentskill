@@ -37,9 +37,9 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 
 `registry/skills.json` 的 `url` 必须等于安装目标
 `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`；`package` 与 `docs` 必须是仓库内真实
-存在的相对路径。`install` / `register` / `sync` 都会在执行前校验 `url` 前缀与
-`$AGENTHUB_FILES_DIR/$NAMESPACE/skills` 一致（dry-run 同样拦截）；覆盖 `--namespace` /
-`AGENTHUB_FILES_DIR` 时必须同步改载荷，否则直接报错退出。
+存在的相对路径。全部五个子命令都会在执行前校验 `url` 前缀与
+`$AGENTHUB_FILES_DIR/$NAMESPACE/skills` 一致（先规范化 `AGENTHUB_FILES_DIR` 末尾斜杠；dry-run
+同样拦截）；覆盖 `--namespace` / `AGENTHUB_FILES_DIR` 时必须同步改载荷，否则直接报错退出。
 
 ## 硬约束
 
@@ -71,8 +71,10 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 - **默认 dry-run**：没有 `--apply` 时只打印将发的请求 / 将写的文件。dry-run 仍可能发只读 GET
   （`register`/`sync` 查源、`bind-skills` 读资源），`pull` 还会下载并校验正文，但都不写盘。
   新增子命令必须保持这个默认。
-- 凭据只从环境读，绝不落盘：`AGENTHUB_API_KEY` 优先；否则 `AGENTHUB_EMAIL` +
-  `AGENTHUB_PASSWORD` 登录，cookie 放 `mktemp` 文件并在 `trap` 里退出即删。
+- 凭据只从环境读，绝不落盘：同时有 `AGENTHUB_EMAIL` + `AGENTHUB_PASSWORD` 时优先登录换取
+  owner 会话（即使也设置了 `AGENTHUB_API_KEY`，key 的 `IsOwner=false` 看不到 restricted 记录），
+  cookie 放 `mktemp` 文件并在 `trap` 里退出即删；缺少邮箱/密码时才用 `AGENTHUB_API_KEY`。登录
+  失败且同时有 key 时，`register`/`sync` 告警并回落 key，`pull`/`bind-skills` 直接失败。
 - 写盘前必须校验：slug 匹配 `^[a-z0-9][a-z0-9-]*$`；正文以 `# ` 开头；UTF-8 ≤ 256 KiB；
   `sha256` 与响应一致；`bytes` 若给出也必须一致。
 - `pull` 的覆盖规则：先按 manifest 判定归属——无记录的已存在目录一律 `skip-unrecorded`（即使与
@@ -80,6 +82,8 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
   有记录且本地与上游一致为 `skip-unchanged`，有记录且上游已变为 `update`；`--prune` 只删 manifest
   里记录、且上游已不再列出的目录。manifest 是归属权的唯一依据：丢失或由旧版本写入时，同名目录
   即使字节一致也会判为 `skip-unrecorded`，需从备份恢复或用 `--force` 重新收编。
+- `pull` 的已批准列表为空时查询注册源 `last_sync_count`：大于 0 则显式报错退出，不得以 exit 0
+  的“nothing to pull”掩盖凭据/授权问题；源查询被拒绝时打印告警。
 - **目标目录归 `pull` 独占管理**：由 manifest 记录的技能目录与 `.agenthub-skills.json` 只由
   `pull` 写，对 agent 只读。不要手改——手改会被 sha 漂移检测识别并默认跳过，`--force` 只用于按
   上游恢复，不是编辑通道。改内容请改上游 `skills/` 后重新 `pull`；新增技能建并列目录，不覆盖
@@ -117,10 +121,13 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 
 ## 验证
 
-改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`）。验收脚本内置本地 agenthub 替身，
-无需 docker 或 live 服务即可覆盖离线门禁、三处 URL 前缀守卫、弃用告警时序、替身的
-namespace/status 过滤与标题解析，以及 pull 的创建/幂等/摘要篡改/漂移/`--force`/`--prune`/
-未记录/404 分支；CI（`.github/workflows/ci.yml`）在 push 与 PR 上跑同一条命令。手工离线检查：
+改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`，66 项）。验收脚本内置带身份语义
+的本地 agenthub 替身，无需 docker 或 live 服务即可覆盖离线门禁、五个子命令的 URL 前缀守卫、
+尾斜杠规范化、弃用告警时序、替身的 namespace/status 过滤与标题解析、restricted 可见性（API key
+不可见、owner 会话可拉取/绑定）、空列表守卫、登录失败回落，以及 pull 的创建/幂等/摘要篡改/
+漂移/`--force`/`--prune`/未记录/404 分支；CI（`.github/workflows/ci.yml`）在 push 与 PR 上跑
+同一条命令。有 docker 时再跑 `make verify-docker`（12 项，一次性非 root 容器）覆盖 `install
+--apply` 与容器侧 `pull --apply` 的真实 docker 命令本体。手工离线检查：
 
 ```bash
 bash -n scripts/agenthub-skill-source.sh

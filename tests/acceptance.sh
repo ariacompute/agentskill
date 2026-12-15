@@ -115,6 +115,22 @@ if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" sync >
 else
     expect_contains "$TMP/guard-sync" "do not start with" "N1 sync URL prefix mismatch rejected"
 fi
+if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" pull --via host >"$TMP/guard-pull" 2>&1; then
+    bad "URL guard covers pull"
+else
+    expect_contains "$TMP/guard-pull" "do not start with" "URL guard covers pull"
+fi
+if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" bind-skills >"$TMP/guard-bind" 2>&1; then
+    bad "URL guard covers bind-skills"
+else
+    expect_contains "$TMP/guard-bind" "do not start with" "URL guard covers bind-skills"
+fi
+expect_absent "$TMP/guard" "install would populate different directory" "guard message does not blame only install"
+if AGENTHUB_FILES_DIR=/var/lib/agenthub/files/// "$SCRIPT" install >"$TMP/trailing-slash" 2>&1; then
+    expect_contains "$TMP/trailing-slash" "/var/lib/agenthub/files/agentskill/skills" "AGENTHUB_FILES_DIR trailing slash normalised"
+else
+    bad "AGENTHUB_FILES_DIR trailing slash normalised"
+fi
 if AGENT_SKILLS_DIR=/legacy "$SCRIPT" install >"$TMP/deprecated" 2>&1; then
     expect_contains "$TMP/deprecated" "deprecated" "AGENT_SKILLS_DIR warns and is honoured"
 else
@@ -134,7 +150,7 @@ fi
 # --- local mock of the agenthub control plane ------------------------------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 HUB="http://127.0.0.1:$PORT"
-printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[]}' >"$TMP/state.json"
+printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[],"restricted":false,"login_fail":false}' >"$TMP/state.json"
 cat >"$TMP/mock.py" <<'PY'
 import hashlib, http.server, json, os, sys, urllib.parse
 root, state_path, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -190,6 +206,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     rows = []
                 if status and status != "approved":
                     rows = []
+                # Restricted identity: newly synced records are visible only
+                # to an owner session cookie, never to a bare API key.
+                cookie = self.headers.get("Cookie") or ""
+                if st.get("restricted") and "agenthub_session=owner-session" not in cookie:
+                    rows = []
                 self.send_json(200, {"resources": [
                     {"name": r["name"], "id": r["id"], "version": r["version"]}
                     for r in rows], "total": len(rows)})
@@ -228,6 +249,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/auth/login":
             # A session cookie marks an owner principal, which is what the
             # script needs to see newly synced (restricted) records.
+            if st.get("login_fail"):
+                self.send_json(401, {"error": "invalid credentials"})
+                return
             st["logins"] = st.get("logins", 0) + 1
             save(st)
             body = json.dumps({"user": {"id": "owner", "name": "Owner"}}).encode("utf-8")
@@ -241,12 +265,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/registry-sources":
             sources = st.get("sources", [])
             src = {"id": "src-%d" % (len(sources) + 1),
-                   "namespace": "agentskill", "name": "agentskill"}
+                   "namespace": "agentskill", "name": "agentskill",
+                   "last_sync_count": 0}
             st["sources"] = sources + [src]
             save(st)
             self.send_json(201, src)
             return
         if path.endswith("/sync"):
+            for source in st.get("sources", []):
+                source["last_sync_count"] = 4
+            save(st)
             self.send_json(200, {"status": "completed", "imported": 4,
                                  "updated": 0, "skipped": 0, "total": 4})
             return
@@ -256,7 +284,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         st = state()
         if path.startswith("/api/registry-sources/"):
-            self.send_json(200, {"id": path.rsplit("/", 1)[1]})
+            sid = path.rsplit("/", 1)[1]
+            body = {"id": sid}
+            for source in st.get("sources", []):
+                if source.get("id") == sid:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                    source["namespace"] = payload.get("namespace", source["namespace"])
+                    source["name"] = payload.get("name", source["name"])
+                    save(st)
+                    body = source
+                    break
+            self.send_json(200, body)
             return
         if path.startswith("/api/resources/"):
             length = int(self.headers.get("Content-Length") or 0)
@@ -490,6 +529,78 @@ import json, sys
 assert json.load(open(sys.argv[1], encoding="utf-8")).get("logins") == 2
 PY
 then ok "email/password takes precedence over API key (login used twice)"; else bad "email/password takes precedence over API key"; fi
+
+# --- M1 / M4: restricted records invisible to API key, visible to owner ----
+set_state 'restricted=true' 'login_fail=false'
+RESTRICTED_KEY_DEST="$TMP/restricted-key-dest"
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$RESTRICTED_KEY_DEST" \
+    "$SCRIPT" pull --via host --apply >"$TMP/restricted-key-pull" 2>&1; then
+    bad "M1 empty listing with synced source fails"
+else
+    expect_contains "$TMP/restricted-key-pull" "last_sync_count=4" "M1 empty listing with synced source fails"
+fi
+if [ ! -d "$RESTRICTED_KEY_DEST" ]; then
+    ok "M4 API key cannot pull restricted records"
+else
+    bad "M4 API key cannot pull restricted records"
+fi
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key "$SCRIPT" bind-skills --apply >"$TMP/restricted-key-bind" 2>&1; then
+    bad "M4 API key cannot bind restricted records"
+else
+    expect_contains "$TMP/restricted-key-bind" "skills not synced yet" "M4 API key cannot bind restricted records"
+fi
+RESTRICTED_OWNER_DEST="$TMP/restricted-owner-dest"
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
+    AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+    AGENTSKILL_SKILLS_DIR="$RESTRICTED_OWNER_DEST" \
+    "$SCRIPT" pull --via host --apply >"$TMP/restricted-owner-pull" 2>&1; then
+    for name in fault-scoping joint-diagnosis report-draft knowledge-qa; do
+        if cmp -s "$RESTRICTED_OWNER_DEST/$name/SKILL.md" "$ROOT/skills/$name/SKILL.md"; then
+            ok "M4 owner session pulls $name under restricted visibility"
+        else
+            bad "M4 owner session pulls $name under restricted visibility"
+        fi
+    done
+else
+    bad "M4 owner session pulls restricted records"
+fi
+if run_owner_hub bind-skills --apply >"$TMP/restricted-owner-bind" 2>&1; then
+    expect_contains "$TMP/restricted-owner-bind" "agent demo-agent updated" "M4 owner session binds restricted records"
+else
+    bad "M4 owner session binds restricted records"
+fi
+set_state 'restricted=false'
+
+# --- M3: register/sync fall back to API key when owner login fails ---------
+set_state 'login_fail=true'
+if run_owner_hub register --apply >"$TMP/login-fallback-register" 2>&1; then
+    expect_contains "$TMP/login-fallback-register" "falling back to AGENTHUB_API_KEY for register" "M3 register falls back to API key"
+else
+    bad "M3 register falls back to API key"
+fi
+if run_owner_hub sync --apply >"$TMP/login-fallback-sync" 2>&1; then
+    expect_contains "$TMP/login-fallback-sync" "falling back to AGENTHUB_API_KEY for sync" "M3 sync falls back to API key"
+else
+    bad "M3 sync falls back to API key"
+fi
+if run_owner_hub pull --via host --apply >"$TMP/login-fallback-pull" 2>&1; then
+    bad "M3 pull does not silently fall back to API key"
+else
+    expect_contains "$TMP/login-fallback-pull" "login failed: HTTP 401" "M3 pull does not silently fall back to API key"
+fi
+if env -u AGENTHUB_API_KEY AGENTHUB_URL="$HUB"     AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+    "$SCRIPT" register --apply >"$TMP/login-no-key" 2>&1; then
+    bad "M3 login failure without API key still fails"
+else
+    expect_contains "$TMP/login-no-key" "login failed: HTTP 401" "M3 login failure without API key still fails"
+fi
+if env -u AGENTHUB_API_KEY AGENTHUB_URL="$HUB" AGENTHUB_EMAIL=owner@example.com \
+    "$SCRIPT" sync --apply >"$TMP/partial-cred" 2>&1; then
+    bad "partial credentials rejected explicitly"
+else
+    expect_contains "$TMP/partial-cred" "AGENTHUB_PASSWORD is empty" "partial credentials rejected explicitly"
+fi
+set_state 'login_fail=false'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

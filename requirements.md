@@ -81,14 +81,18 @@
 - **SK-3.3 同步**：`sync` 要求源已注册（否则报错并提示先 `register --apply`）；`--apply` 时
   `POST /api/registry-sources/{id}/sync`，并输出
   `status / imported / updated / skipped / total`。
-- **SK-3.4 URL 前缀守卫**：`install` / `register` / `sync` 在执行前统一校验载荷每条 `url` 都以
-  `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头；不一致直接报错退出（dry-run 同样校验），
-  不得让端点在 `pull` 阶段以 404 静默消失，也不得注册出 namespace 与落点脱节的源。
+- **SK-3.4 URL 前缀守卫**：`install` / `register` / `sync` / `pull` / `bind-skills` 在执行前统一
+  校验载荷每条 `url` 都以 `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头（先规范化
+  `AGENTHUB_FILES_DIR` 末尾斜杠）；不一致直接报错退出（dry-run 同样校验），不得让端点在 `pull`
+  阶段以 404 静默消失，也不得注册出 namespace 与落点脱节的源。
 
 ## 4. 拉取与落盘（SK-4）
 
 - **SK-4.1 取列表**：按 `kind=skill&namespace=<ns>&status=approved` 分页读取（`limit=100`，
-  按响应 `total` 翻页），只拉已批准记录。
+  按响应 `total` 翻页），只拉已批准记录。若已批准列表为空，必须查询
+  `GET /api/registry-sources?namespace=<ns>`：目标源 `last_sync_count > 0` 时显式报错退出
+  （当前身份看不见记录或记录未批准），不得以 exit 0 的“nothing to pull”静默收场；源查询被拒绝
+  时至少打印告警。
 - **SK-4.2 取正文**：逐条 `GET /api/resources/{id}/manual`；非 `200` 一律跳过并打印 HTTP 状态
   （`404` 表示无手册或旧镜像未实现该路由）。响应字段：
 
@@ -140,8 +144,11 @@
 | `pull` | `resources:read` |
 | `bind-skills --apply` | `resources:write` |
 
-- **凭据**：只从环境读；`AGENTHUB_API_KEY` 优先，否则邮箱 + 密码登录。cookie 文件是临时文件，
-  退出（含失败）即删除；脚本不写任何凭据。
+- **凭据**：只从环境读。同时提供 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 时优先登录换取 owner
+  会话（即使也设置了 `AGENTHUB_API_KEY`，因为 API key 的 `IsOwner=false`，看不到新同步的
+  restricted 记录）；缺少邮箱/密码时才使用 `AGENTHUB_API_KEY`。若登录失败且同时有 key，
+  `register`/`sync` 告警并回落到 key，`pull`/`bind-skills` 直接失败。半套凭据明确报错。cookie
+  文件是临时文件，退出（含失败）即删除；脚本不写任何凭据。
 - **网络暴露**：8099 上的静态目录只用于内网同步，不得暴露公网；源地址默认
   `http://host.docker.internal:8099/registry/skills.json`，需容器可解析该主机名。
 - **路径安全**：`pull` 的所有写入目录都由上游 `name` 生成并先过 slug 正则；`--prune` 只按 manifest
@@ -187,7 +194,15 @@
   退出（dry-run 同样报错），不生成指向 404 的记录。
 - AC-19 manifest 无记录但同名目录已存在（即使内容与上游一致）时默认 `skip-unrecorded`，不写入
   manifest；`--force` 才覆盖并记录。
+- AC-20 身份可见性：替身对 API key 隐藏 restricted 记录、对 owner 会话可见；API key `pull` 得到
+  明确错误而非空目录，owner 会话 `pull` 四份正文一致且 `bind-skills` 成功。
+- AC-21 空列表守卫：源 `last_sync_count > 0` 且已批准列表为空时 `pull` 报错退出；源未同步或无法
+  查询时保持既有行为（后者打印告警）。
+- AC-22 登录失败回落：同时有 API key 与错误邮箱密码时，`register`/`sync` 告警后回落 key 成功，
+  `pull`/`bind-skills` 仍失败；没有 key 或半套凭据明确报错。
+- AC-23 docker 实测：`make verify-docker` 在一次性非 root 容器中跑通 `install --apply` 与容器侧
+  `pull --apply`（含 `docker exec -u root chmod`），文件容器用户可读且权限 0755/0644。
 
 自动化回归：`make verify` 运行 `tests/acceptance.sh`，用本地 agenthub 替身覆盖上述可离线断言；
-`.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。真实控制面的 `install --apply`
-docker 命令本体仍需按发现 9 在带 docker 的环境补测。
+`.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。`make verify-docker` 可选地
+在带 docker 的环境补测 `install --apply` 与容器侧 `pull --apply` 的真实 docker 命令本体。

@@ -72,13 +72,18 @@ downloads and validates each manual. Nothing is written without `--apply`.
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
 | `AGENT_SKILLS_DIR` (deprecated) | old alias of `AGENT_RSI_SKILLS_DIR`; honoured with a warning when the new variable is unset, warned and ignored when both are set; the warning is printed after argument parsing so `--help` stays clean |
 
-`install`, `register` and `sync` all reject a payload whose `url` prefix does not
-match `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`, including in dry runs.
+All five subcommands reject a payload whose `url` prefix does not match
+`file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`, including in dry runs; a trailing
+slash on `AGENTHUB_FILES_DIR` is normalised first.
 
-Credentials come only from the environment: `AGENTHUB_API_KEY` is used as a
-bearer token when present; otherwise `AGENTHUB_EMAIL` and `AGENTHUB_PASSWORD` are
-exchanged for a session cookie in a temporary file that is removed on exit,
-including on failure.
+Credentials come only from the environment. When `AGENTHUB_EMAIL` and
+`AGENTHUB_PASSWORD` are both set they are exchanged for an owner session cookie
+in a temporary file that is removed on exit (including on failure), even when
+`AGENTHUB_API_KEY` is also set: an API key resolves with `IsOwner=false` and
+cannot see newly synced restricted records. `AGENTHUB_API_KEY` is the fallback
+when no email/password are supplied; if the login fails while a key is set,
+`register`/`sync` warn and fall back to the key, while `pull`/`bind-skills` still
+fail rather than hiding a visibility error.
 
 | Subcommand | Permission |
 | --- | --- |
@@ -89,6 +94,10 @@ including on failure.
 ## 5. Pull behaviour
 
 - Reads approved `kind=skill` records in the namespace, 100 per page.
+- If the approved listing is empty, looks up the registry source; when its
+  `last_sync_count` is greater than zero it exits non-zero with an error instead
+  of reporting "nothing to pull" (wrong credentials, restricted records or no
+  approvals). A refused source lookup prints a warning before returning.
 - Fetches each manual through `GET /api/resources/{id}/manual`; any non-200
   answer skips that skill and prints the HTTP status. A 404 means the record has
   no readable manual, or the image predates the route.
@@ -129,7 +138,22 @@ constraints, and the offline verification block. `requirements.md` defines
 SK-1–SK-7 and the acceptance checks. `task.md` keeps the delivered baseline,
 measured digests and open items.
 
-## 8. Prerequisites and compatibility
+## 8. Breaking changes
+
+- **`bind-example` was renamed to `bind-skills`** (`95ec881`, v1.1.0). There is
+  no alias: the old subcommand fails with
+  `error: unknown argument: bind-example (try --help)`. Update scripts, CI jobs
+  and docs to call `bind-skills`. `--agent` now matches the agent resource
+  **name** (not its id), and an unmatched name exits non-zero after listing the
+  available agent names.
+- **Credential precedence reversed** (`e9fa909`, v1.1.1). When `AGENTHUB_EMAIL`
+  and `AGENTHUB_PASSWORD` are both set, the script logs in for an owner session
+  even if `AGENTHUB_API_KEY` is also set, because an API key resolves with
+  `IsOwner=false` and cannot see newly synced (restricted) records for
+  `pull`/`bind-skills`. `AGENTHUB_API_KEY` is now only the fallback when no
+  email/password are supplied (and for `register`/`sync` after a failed login).
+
+## 9. Prerequisites and compatibility
 
 - A reachable agenthub (port 3500 by default) with registry source management and
   `GET /api/resources/{id}/manual`.
@@ -140,13 +164,18 @@ measured digests and open items.
 - An older agenthub image without `/manual` answers 404, so `pull` skips every
   skill; upgrade the image first.
 
-## 9. Verification
+## 10. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (46
-checks), a self-contained mock-agenthub suite covering offline checks, the URL
-guard on all three subcommands, deprecation-warning timing, the mock's
-namespace/status filtering and title parsing, and the pull branches (drift,
-`--force`, `--prune`, unrecorded, tampered digests, 404). Offline checks
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (66
+checks), a self-contained identity-aware mock-agenthub suite covering offline
+checks, the URL guard on all five subcommands, trailing-slash normalisation,
+deprecation-warning timing, the mock's namespace/status filtering, restricted
+visibility (API key cannot see records; owner session can pull/bind them), the
+empty-listing guard, login-failure fallback for `register`/`sync`, and the pull
+branches (drift, `--force`, `--prune`, unrecorded, tampered digests, 404).
+`make verify-docker` (12 checks, optional) exercises the real `install --apply`
+and container-side `pull --apply` docker commands in throwaway non-root
+containers. Offline checks
 include JSON parsing of both registry files and the format guard over the four
 manuals (four records,
 unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,

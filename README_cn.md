@@ -236,8 +236,8 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
   不当作既定事实。
 - **输出不带密**：不含凭据、令牌、内网地址与个人隐私。
 - **凭据只从环境读**：用 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 登录，会话 cookie 写在临时文件里，
-  退出（含失败）即删除。两种凭据都存在时优先用邮箱/密码；只有缺少邮箱/密码时才把
-  `AGENTHUB_API_KEY` 作为 bearer token。这样安排是因为 agenthub 解析 API key 时 `IsOwner=false`，
+  退出（含失败）即删除。两种凭据都存在时优先用邮箱/密码；`AGENTHUB_API_KEY` 仅作为回退方案
+  用于 bearer token。这样安排是因为 agenthub 解析 API key 时 `IsOwner=false`，
   key 看不到新同步的（restricted）记录，无法用于 `pull`/`bind-skills`。若同时设置了 API key 且登录
   失败，`register`/`sync` 会告警并回落到 key；`pull`/`bind-skills` 仍直接失败，不掩盖可见性问题。
 
@@ -261,7 +261,7 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 - 旧版 agenthub 镜像没有 `/manual`，逐条都返回 404，`pull` 会跳过全部四个技能；首次运行前先
   升级镜像。
 
-源配置默认指向 `http://host.docker.internal:8099/registry/skills.json`；要么给 agenthub 容器
+源配置期望指向 `http://host.docker.internal:8099/registry/skills.json`；要么给 agenthub 容器
 加主机映射，要么把文件放到它可达的地址。
 
 ## 🧪 验证

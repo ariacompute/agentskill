@@ -226,9 +226,9 @@ manual and decides what to do with the local copy:
 
 If the approved listing is empty, `pull` also inspects the registry source; when its
 `last_sync_count` is greater than zero it exits non-zero with an error instead of reporting
-"nothing to pull", because the current identity cannot see the synced records (for example an API
-key, which has `IsOwner=false`, instead of an owner session) or none are approved. If that source
-lookup itself is refused, `pull` prints a warning before returning.
+"nothing to pull" and returning 0, because the current identity cannot see the synced records (for
+example an API key, which has `IsOwner=false`, instead of an owner session) or none are approved.
+If that source lookup itself is refused, `pull` prints a warning before returning.
 
 Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of at most
 256 KiB, the response `sha256`, and `bytes` when supplied. The destination records

@@ -1,3 +1,8 @@
+---
+name: joint-diagnosis
+description: 运维联合诊断：本体定位、下游校验与历史比对三步取证，判断是否需要升级或转人工。
+---
+
 # 联合诊断（joint-diagnosis）
 
 | 项 | 内容 |

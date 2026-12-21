@@ -1,3 +1,8 @@
+---
+name: report-draft
+description: 运维报告起草：按故障报告与巡检报告两类章节，基于已入库时间线与证据生成待复核草稿。
+---
+
 # 报告起草（report-draft）
 
 | 项 | 内容 |

@@ -1,3 +1,8 @@
+---
+name: fault-scoping
+description: 运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。
+---
+
 # 故障定界（fault-scoping）
 
 | 项 | 内容 |

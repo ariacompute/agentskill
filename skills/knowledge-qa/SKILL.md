@@ -1,3 +1,8 @@
+---
+name: knowledge-qa
+description: 运维知识问答：先判定知识库可答性，可答时给出带 concept_id@version#content_hash 引用的答案。
+---
+
 # 知识问答（knowledge-qa）
 
 | 项 | 内容 |

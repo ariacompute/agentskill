@@ -461,7 +461,12 @@ import hashlib, json, os, sys
 outdir, name, path = sys.argv[1:4]
 body = json.load(open(path, encoding="utf-8"))
 content = body.get("content") or ""
-if not content.startswith("# "):
+visible = content
+if visible.startswith("---\n"):
+    end = visible.find("\n---", 4)
+    if end != -1:
+        visible = visible[end + 4:].lstrip("\n")
+if not visible.startswith("# "):
     raise SystemExit("manual does not start with a markdown title")
 raw = content.encode("utf-8")
 if len(raw) > 256 << 10:

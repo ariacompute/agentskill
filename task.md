@@ -24,14 +24,14 @@
 | `tests/acceptance.sh` | 离线 + 本地替身验收矩阵 | 完成 |
 | `Makefile` / `.github/workflows/ci.yml` | `make verify` 与 CI 入口 | 完成 |
 
-手册基线（2026-12-14 实测）：
+手册基线（v1.1.0 内容增强后实测）：
 
 | 技能 | 字节 | 步骤 | 最长步 | sha256 |
 | --- | --- | --- | --- | --- |
-| fault-scoping | 5187 | 10 | 55 | `a0a3b92ee06c886e70b69726f79d67d6530198e209b4fb092cc5274e88126ec7` |
-| joint-diagnosis | 4998 | 9 | 52 | `93c8233e72ce7d4aa3c26ba97e84256a6b6b4b57dc93b3bd0145b9bf4339df57` |
-| report-draft | 5206 | 9 | 55 | `1c775c168697e9261cec2945c37fdf231986039ae86e237aa2348c90833d9c6f` |
-| knowledge-qa | 4457 | 9 | 73 | `eb2758c627c821b7bc4143f6c748e7abc1fcfe633e94dc34a9b1085b7ad5b8df` |
+| fault-scoping | 5692 | 10 | 56 | `fadedd5756c467678e46810c8f179e35b33ac2b7c0c8c33836f1814c0f5377ea` |
+| joint-diagnosis | 5482 | 9 | 52 | `407310fe3683b5e521b2131902b1f2931924925e5a8d9d9f35aeb146c9366c12` |
+| report-draft | 5678 | 9 | 55 | `f382a42679578ff1ee73a92617c08b559b473b14e4d989c4a095976a32348ab1` |
+| knowledge-qa | 4906 | 9 | 73 | `6ab05e376a0a77935fdc617b0f603f9fe2cac491fd242fb1594ac5e753680c64` |
 
 ## 2. 任务清单
 
@@ -131,3 +131,4 @@ v4 修复验证（2026-12-15）：
 | 2026-12-14 | 修复完整度评估发现 1 – 8：工具白名单三方对齐、旧变量告警、`install` URL 前缀守卫、`skip-unrecorded` 可达、状态文档更新、`tests/acceptance.sh` + `make verify` + CI、SK-1.5 代码块豁免 |
 | 2026-12-14 | 修复残留发现 N1 – N6：URL 守卫覆盖 `register`/`sync`、基线措辞、`tools` 规范顺序、替身契约收紧、manifest 排障说明、弃用告警后移；`make verify` 46/46 |
 | 2026-12-15 | 修复 v4 发现 M1 – M7：`pull` 空列表查 `last_sync_count` 显式报错；两份发布说明新增 `Breaking changes`；`register`/`sync` 登录失败回落 API key；替身与断言补 restricted 身份可见性；新增可选 `tests/docker-smoke.sh` / `make verify-docker` 实测 docker 本体；守卫文案去 install 主语；全部子命令跑 URL 守卫；`AGENTHUB_FILES_DIR` 尾斜杠规范化；`make verify` 66/66 |
+| 2026-12-21 | v1.1.0 内容增强：四份手册在既有单元格与步骤内吸收 ongrid RCA 方法论（指标/日志/链路追踪关联、拓扑爆炸半径、相关≠根因、查询预算与错误处理、工具发现约定），结构契约不变；版本与 registry、README 示例、基线表同步 |

@@ -148,7 +148,7 @@ Each skill is one `SKILL.md` with three shapes that different consumers rely on:
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | <slug> |
-| 版本 | 1.0.0 |
+| 版本 | 1.1.0 |
 | 需求编号 | F4-0x |
 
 1. …
@@ -183,7 +183,7 @@ inside the agenthub container, not a file:
 {
   "name": "fault-scoping",
   "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],

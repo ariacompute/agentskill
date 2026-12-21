@@ -187,3 +187,15 @@ The first live deployment still has to run
 `install --apply → register --apply → sync --apply → pull --apply` and then
 `bind-skills --apply` against a real instance; the acceptance criteria for that
 chain are AC-10–AC-17 in `requirements.md`.
+
+## 11. v1.1.0 — content enrichment (2026-12-21)
+
+The four manuals keep their exact structure (first-line title, no front matter,
+8–10 numbered steps, tables, one JSON block, canonical tool whitelist) and only
+change wording inside existing cells and steps. They now fold in ongrid-style
+RCA guidance: metric/log/trace correlation, topology blast-radius, correlation
+is not root cause, a default query budget of 10 with 401/403 stop and bounded
+429 retry, and runtime tool discovery from `tools/list`. Version fields in the
+manuals, `registry/skills.json` and the README examples move from 1.0.0 to
+1.1.0; `task.md` records the new byte counts and sha256 baselines. No skill was
+added or removed, and the delivery chain and acceptance suite are unchanged.

@@ -3,7 +3,7 @@
     {
       "name": "fault-scoping",
       "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "repository": "https://github.com/ariacompute/agentskill",
       "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
       "tags": ["skill", "research", "fault-scoping", "F4-02"],
@@ -14,7 +14,7 @@
     {
       "name": "joint-diagnosis",
       "description": "运维联合诊断：本体定位、下游校验与历史比对三步取证，判断是否需要升级或转人工。",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "repository": "https://github.com/ariacompute/agentskill",
       "url": "file:///var/lib/agenthub/files/agentskill/skills/joint-diagnosis",
       "tags": ["skill", "research", "joint-diagnosis", "F4-03"],
@@ -25,7 +25,7 @@
     {
       "name": "report-draft",
       "description": "运维报告起草：按故障报告与巡检报告两类章节，基于已入库时间线与证据生成待复核草稿。",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "repository": "https://github.com/ariacompute/agentskill",
       "url": "file:///var/lib/agenthub/files/agentskill/skills/report-draft",
       "tags": ["skill", "research", "report-draft", "F4-01"],
@@ -36,7 +36,7 @@
     {
       "name": "knowledge-qa",
       "description": "运维知识问答：先判定知识库可答性，可答时给出带 concept_id@version#content_hash 引用的答案。",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "repository": "https://github.com/ariacompute/agentskill",
       "url": "file:///var/lib/agenthub/files/agentskill/skills/knowledge-qa",
       "tags": ["skill", "research", "knowledge-qa", "F4-04"],

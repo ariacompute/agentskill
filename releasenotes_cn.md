@@ -149,3 +149,12 @@ agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃
 首次部署仍需对真实实例依次执行
 `install --apply → register --apply → sync --apply → pull --apply`，再执行
 `bind-skills --apply`；这条链的验收项是 `requirements.md` 的 AC-10 – AC-17。
+
+## 十一、v1.1.0 内容增强（2026-12-21）
+
+四份手册的结构保持不变（首行标题、无 front matter、8–10 个编号步骤、表格、单一 JSON 块、
+工具按规范顺序），只在既有单元格与步骤内改写文字，吸收 ongrid 风格的 RCA 方法论：指标/日志/
+链路追踪关联、拓扑爆炸半径、相关不等于根因、默认查询预算 10 次与 401/403 停止、429 有限重试，
+以及以 `tools/list` 为准的运行时工具发现。手册、`registry/skills.json` 与 README 示例中的
+版本由 1.0.0 升为 1.1.0；`task.md` 更新了实测字节数与 sha256 基线。技能数量与交付链、验收套件
+均未改变。

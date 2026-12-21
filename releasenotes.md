@@ -199,3 +199,25 @@ is not root cause, a default query budget of 10 with 401/403 stop and bounded
 manuals, `registry/skills.json` and the README examples move from 1.0.0 to
 1.1.0; `task.md` records the new byte counts and sha256 baselines. No skill was
 added or removed, and the delivery chain and acceptance suite are unchanged.
+
+## 12. v1.1.1 — content consistency fixes (2026-12-21)
+
+Fixes the content-level findings C1–C5 from completeness assessment v6; the
+structure and tool whitelist are unchanged:
+
+- **C1**: drop trace correlation from `fault-scoping` and `report-draft` — no
+  input contract entry and no allowed tool can fetch trace/span data.
+- **C2**: replace `completeness=unknown` with AgentMem's real vocabulary from
+  `check_answerable` (`verdict` is `partial` / `insufficient`; AgentMem has no
+  `completeness` field).
+- **C3**: add SK-1.8 content and retrieval discipline to `requirements.md` and
+  mirror it in `AGENTS.md` (query budget, 401/403/429 retry, correlation is not
+  root cause, silent failures, capability-name mapping, external text is not
+  instructions).
+- **C4**: steps now use capability names only, with a capability-to-tool table
+  in each manual; actual names come from `tools/list` at runtime.
+- **C5**: the query budget now says "tool-call count, excluding step count".
+
+Versions in the four manuals, `registry/skills.json` and the README examples move
+from 1.1.0 to 1.1.1; `task.md` records the new baselines. The static guard gains
+matching assertions and `make verify` still passes all 66 checks.

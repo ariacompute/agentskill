@@ -158,3 +158,19 @@ agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃
 以及以 `tools/list` 为准的运行时工具发现。手册、`registry/skills.json` 与 README 示例中的
 版本由 1.0.0 升为 1.1.0；`task.md` 更新了实测字节数与 sha256 基线。技能数量与交付链、验收套件
 均未改变。
+
+## 十二、v1.1.1 内容一致性修订（2026-12-21）
+
+修复完整度评估 v6 的内容层发现 C1 – C5，结构与工具白名单不变：
+
+- **C1**：`fault-scoping` 与 `report-draft` 删除「链路追踪」关联——当前输入契约与允许工具都没有
+  trace/span 来源。
+- **C2**：`completeness=unknown` 改为 AgentMem `check_answerable` 的真实词汇
+  （`verdict` 为 `partial` / `insufficient`；AgentMem 不存在 `completeness` 字段）。
+- **C3**：`requirements.md` 新增 SK-1.8 内容与检索纪律，并在 `AGENTS.md` 回写查询预算、
+  401/403/429 重试、相关性≠根因、沉默失败、能力名/工具名分离与外部文本不作指令等约束。
+- **C4**：步骤正文只写能力名，每份手册新增「能力与工具映射」表；实际调用名以 `tools/list` 为准。
+- **C5**：查询预算注明「工具调用次数，不含步骤数」。
+
+四份手册、`registry/skills.json` 与 README 示例版本由 1.1.0 升为 1.1.1；`task.md` 更新基线。
+静态守卫补充对应断言，`make verify` 仍为 66 项全部通过。

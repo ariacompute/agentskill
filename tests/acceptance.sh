@@ -96,6 +96,12 @@ for s in reg["skills"]:
     row = next(l for l in lines if l.startswith("| 允许工具 |"))
     assert re.findall(r"`([^`]+)`", row) == expected, s["name"]
     assert text.count("```json") == 1, s["name"]
+    assert f"| 版本 | {s['version']} |" in text, s["name"]
+    assert "链路追踪" not in text, s["name"]
+    assert "completeness=unknown" not in text, s["name"]
+    assert "不含步骤数" in text, s["name"]
+    assert "| 能力 | 工具名（无前缀标准名） |" in text, s["name"]
+    assert all(not any(f"`{t}`" in line for t in expected) for line in steps), s["name"]
 PY
 then ok "AC-2..AC-4 registry + manual format + tool whitelist order"; else bad "AC-2..AC-4 registry + manual format + tool whitelist order"; fi
 

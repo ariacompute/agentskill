@@ -4,7 +4,8 @@
 > 文档 + 自动化测试）。AC-10 – AC-17 已在真实 agenthub 控制面与契约替身上执行完毕。
 > 评估基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`，评估时工作树干净；
 > 完整度评估发现 1 – 8 已由修复提交 `1748565` 落地（见 §5），残留发现 N1 – N6 已由 `8b4b973`
-> 修复；v4 评估的 M1 – M7 与 §6 残留条目已在本轮修复（见 §5 末行）。
+> 修复；v4 评估的 M1 – M7 与 §6 残留条目已在本轮修复（见 §5 末行）；v6 评估的内容层发现
+> C1 – C5 已由本轮 1.1.1 修订修复（见 §5）。
 
 ## 1. 交付物
 
@@ -24,14 +25,14 @@
 | `tests/acceptance.sh` | 离线 + 本地替身验收矩阵 | 完成 |
 | `Makefile` / `.github/workflows/ci.yml` | `make verify` 与 CI 入口 | 完成 |
 
-手册基线（v1.1.0 内容增强后实测）：
+手册基线（v1.1.1 内容一致性修订后实测）：
 
 | 技能 | 字节 | 步骤 | 最长步 | sha256 |
 | --- | --- | --- | --- | --- |
-| fault-scoping | 5692 | 10 | 56 | `fadedd5756c467678e46810c8f179e35b33ac2b7c0c8c33836f1814c0f5377ea` |
-| joint-diagnosis | 5482 | 9 | 52 | `407310fe3683b5e521b2131902b1f2931924925e5a8d9d9f35aeb146c9366c12` |
-| report-draft | 5678 | 9 | 55 | `f382a42679578ff1ee73a92617c08b559b473b14e4d989c4a095976a32348ab1` |
-| knowledge-qa | 4906 | 9 | 73 | `6ab05e376a0a77935fdc617b0f603f9fe2cac491fd242fb1594ac5e753680c64` |
+| fault-scoping | 6234 | 10 | 49 | `713991192b0c7e88a9658892e68cf922df31f383861dd10845c75c0a00b722df` |
+| joint-diagnosis | 6038 | 9 | 43 | `f96456a30052ffdd327e0be9770a1a4a40c91d0de7041f9ef41252a48e0bd246` |
+| report-draft | 6224 | 9 | 41 | `1e4eef354ca38032973187a56ba0fb2a305238f43acc260b56e69af4455374f8` |
+| knowledge-qa | 5460 | 9 | 52 | `2270c662712846c612b9a52c64a8f029e9bea8f04e033396a59780620d8f75a7` |
 
 ## 2. 任务清单
 
@@ -53,6 +54,7 @@
 | T14 | 自动化测试与 CI（发现 7） | 完成 | `tests/acceptance.sh` + `make verify` + GitHub Actions |
 | T15 | 修复残留发现 N1 – N6 | 完成 | `make verify` 46/46：三处 URL 守卫、`--help` 无告警、工具顺序相等、替身过滤与标题解析、README 排障说明 |
 | T16 | 修复 v4 发现 M1 – M7 与 v3 残留 | 完成 | `make verify` 66/66：空列表守卫、Breaking changes 节、登录失败回落、身份可见性替身与断言、`make verify-docker` 12/12、全子命令 URL 守卫、尾斜杠规范化、守卫文案去 install 主语 |
+| T17 | 修复 v6 发现 C1 – C5 | 完成 | 手册升至 1.1.1：去掉无工具支撑的链路追踪、改用 AgentMem `verdict` 词汇、步骤改能力名并加映射表、预算注明不含步骤数；`requirements.md` SK-1.8 / `AGENTS.md` 回写行为约束；静态守卫补断言，`make verify` 66/66 |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -132,3 +134,4 @@ v4 修复验证（2026-12-15）：
 | 2026-12-14 | 修复残留发现 N1 – N6：URL 守卫覆盖 `register`/`sync`、基线措辞、`tools` 规范顺序、替身契约收紧、manifest 排障说明、弃用告警后移；`make verify` 46/46 |
 | 2026-12-15 | 修复 v4 发现 M1 – M7：`pull` 空列表查 `last_sync_count` 显式报错；两份发布说明新增 `Breaking changes`；`register`/`sync` 登录失败回落 API key；替身与断言补 restricted 身份可见性；新增可选 `tests/docker-smoke.sh` / `make verify-docker` 实测 docker 本体；守卫文案去 install 主语；全部子命令跑 URL 守卫；`AGENTHUB_FILES_DIR` 尾斜杠规范化；`make verify` 66/66 |
 | 2026-12-21 | v1.1.0 内容增强：四份手册在既有单元格与步骤内吸收 ongrid RCA 方法论（指标/日志/链路追踪关联、拓扑爆炸半径、相关≠根因、查询预算与错误处理、工具发现约定），结构契约不变；版本与 registry、README 示例、基线表同步 |
+| 2026-12-21 | v1.1.1 修复 v6 发现 C1 – C5：手册删除链路追踪关联（无输入契约与取数工具）、`completeness=unknown` 改为 AgentMem `check_answerable` 的 `verdict` 词汇（`partial`/`insufficient`）、步骤工具名改能力名并补「能力与工具映射」表、查询预算注明「工具调用次数，不含步骤数」；`requirements.md` 新增 SK-1.8 并将行为约束回写 `AGENTS.md`；静态守卫补断言，版本与基线同步 |

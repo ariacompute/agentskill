@@ -45,8 +45,9 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 
 ### SKILL.md 的三处格式同时被 agenthub 与 agent 读取
 
-1. **首行**：`# 中文标题（slug）`，且**不得**有 YAML front matter。agenthub 取首个 `# ` 行当
-   `title`，agent 取首个非空行当描述。
+1. **首行块**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填；正文首行仍是
+   `# 中文标题（slug）`。agenthub 与 mock 取 front matter 后的首个 `# ` 行当 `title`，dsh 用 front
+   matter 的 `name` / `description` 发现技能，agent 仍以目录名当技能名。
 2. **正文只有一个编号步骤列表**：`1.` … `N.`，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，
    否则 agenthub 的步骤解析与 agent 的阅读顺序会不一致。
 3. **其余信息写成表格**：元信息、置信度与降级、安全红线都用 `| 项 | 内容 |`，不用长段散文。
@@ -178,7 +179,7 @@ PY
 
 ## 变更检查清单
 
-- [ ] 首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字、无 front matter。
+- [ ] front matter 含 `name: <slug>` 与 `description`，正文首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字。
 - [ ] 内容纪律（SK-1.8）：预算写明「不含步骤数」、无链路追踪、无 `completeness=unknown`、步骤只用能力名且带映射表。
 - [ ] 目录名 = `skills.json.name` = `url` 末段；`package` / `docs` 指向存在的文件。
 - [ ] 正文改动会改变 sha256：已部署实例需重跑 `sync`（或 `install`）与 `pull` 才会更新。

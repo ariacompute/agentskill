@@ -155,9 +155,10 @@ Each skill is one `SKILL.md` with three shapes that different consumers rely on:
 8. …
 ```
 
-1. The first line is `# 中文标题（slug）`, and there is **no YAML front matter**. agenthub takes
-   the first `# ` line as the title; the agent takes the directory name as the skill name and the
-   first non-empty line as the description.
+1. The file starts with YAML front matter containing `name: <slug>` and `description: ...`; the
+   first body line is `# 中文标题（slug）`. agenthub takes the first `# ` line after the front matter
+   as the title, dsh uses the front matter for skill discovery, and the agent takes the directory
+   name as the skill name.
 2. The body has **one numbered step list**, 8–10 steps, each under 200 characters. No unordered
    `-` steps: agenthub parses numbered lines as the step sequence.
 3. Everything else lives in tables — metadata, confidence and degradation, safety red lines. No
@@ -290,8 +291,8 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 `make verify` runs `bash -n` plus `tests/acceptance.sh` (66 checks), a self-contained suite with a
 local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
-(four records, unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
-no front matter), the URL guard on all five subcommands, trailing-slash normalisation, restricted
+(four records, unique names, dsh-compatible front matter, 8–10 numbered steps, under 200 characters
+per step, under 256 KiB), the URL guard on all five subcommands, trailing-slash normalisation, restricted
 visibility (API key cannot see restricted records; owner session can pull/bind them), the
 empty-listing guard, login-failure fallback for `register`/`sync`, and the pull branches for create,
 idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded directories and 404 manuals.

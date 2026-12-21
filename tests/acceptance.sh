@@ -84,8 +84,18 @@ for s in reg["skills"]:
     assert package.is_dir() and package.name == s["name"], s["name"]
     raw = docs.read_bytes()
     text = raw.decode("utf-8")
-    lines = text.splitlines()
-    assert not text.startswith("---"), s["name"]
+    assert text.startswith("---\n"), s["name"]
+    end = text.find("\n---", 4)
+    assert end != -1, s["name"]
+    fields = dict(
+        line.split(": ", 1)
+        for line in text[4:end].splitlines()
+        if ": " in line
+    )
+    assert fields.get("name") == s["name"], s["name"]
+    assert fields.get("description"), s["name"]
+    body = text[end + 4:].lstrip("\n")
+    lines = body.splitlines()
     assert re.fullmatch(r"# .+（" + re.escape(s["name"]) + r"）", lines[0]), s["name"]
     steps = [l for l in lines if re.match(r"^\d+\. ", l)]
     assert 8 <= len(steps) <= 10, (s["name"], len(steps))
@@ -181,6 +191,14 @@ def skill_rows():
                      "sha256": hashlib.sha256(raw).hexdigest()})
     return rows
 
+def manual_title(content):
+    text = content
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            text = text[end + 4:].lstrip("\n")
+    return text.splitlines()[0].removeprefix("# ").strip()
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -237,7 +255,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(404, {"error": "no manual"})
                 return
             body = {"resource_id": rid, "name": row["name"], "version": row["version"],
-                    "title": row["content"].splitlines()[0].removeprefix("# ").strip(),
+                    "title": manual_title(row["content"]),
                     "content": row["content"],
                     "bytes": row["bytes"], "sha256": row["sha256"]}
             if row["name"] == st.get("tamper_sha"):

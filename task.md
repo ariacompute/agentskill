@@ -80,7 +80,7 @@ installs 4 manuals into agenticops-agenthub-1:/var/lib/agenthub/files/agentskill
 JSON 与格式守卫（脚本见 `AGENTS.md` §验证，输出 `ok`）覆盖：
 
 - `skills` 恰好 4 条；`name` 唯一；`url` 均以 `/skills/<name>` 结尾；`package` / `docs` 存在。
-- 四份手册首行均为 `# 中文标题（slug）`，无 front matter。
+- 四份手册正文首行均为 `# 中文标题（slug）`，front matter 的 `name` 与 slug 一致且 `description` 非空。
 - 步骤数 10 / 9 / 9 / 9，均在 8–10；最长一步 73 字（< 200）；最大正文 5206 字节（< 256 KiB）。
 
 补充取证（完整度评估 v1，2026-12-14）：

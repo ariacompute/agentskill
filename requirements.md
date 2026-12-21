@@ -38,11 +38,12 @@
 
 通用约束：
 
-- **SK-1.5 格式**：首行 `# 中文标题（slug）`，无 YAML front matter；正文只有一个编号步骤列表，
-  8–10 步，每步不足 200 字；其余信息用表格。**唯一例外**：输出契约可附一个 fenced `json` 代码块
-  作为字段示例，不计入步骤、也不承载元信息；agenthub 的 `skillStepLine` 只认 `N.` / `-` 行，会
-  整段忽略代码块（真实 `/manual` 端点已逐字返回且步骤解析正常）。三处读取方式不可破坏：agenthub
-  用首个 `# ` 行当标题、`数字.` 行当步骤；agent 用目录名当技能名、首个非空行当描述。
+- **SK-1.5 格式**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填；正文首行
+  `# 中文标题（slug）`，正文只有一个编号步骤列表，8–10 步，每步不足 200 字；其余信息用表格。
+  **唯一例外**：输出契约可附一个 fenced `json` 代码块作为字段示例，不计入步骤、也不承载元信息；
+  agenthub 的 `skillStepLine` 只认 `N.` / `-` 行，会整段忽略代码块（真实 `/manual` 端点已逐字返回
+  且步骤解析正常）。三处读取方式不可破坏：agenthub 用 front matter 后的首个 `# ` 行当标题、`数字.`
+  行当步骤；dsh 用 front matter 的 `name` / `description` 发现技能；agent 用目录名当技能名。
 - **SK-1.6 只读**：七个只读工具 `search_terms`、`graph_retrieve`、`read_knowledge`、`query`、
   `neighbors`、`path`、`check_answerable` 对**四份手册共同适用**，且必须与各手册“允许工具”
   表逐项一致。`check_answerable` 是通用图工具（`POST /v1/graph/answerability`，scope
@@ -180,8 +181,8 @@
 
 - AC-1 `bash -n scripts/agenthub-skill-source.sh` 退出 0。
 - AC-2 `python3 -m json.tool` 对两份 registry JSON 均退出 0；`skills` 恰好四条。
-- AC-3 四份 `SKILL.md`：首行匹配 `# .+（<slug>）`、无 front matter、步骤数 8–10、单步 < 200 字、
-  UTF-8 ≤ 256 KiB。
+- AC-3 四份 `SKILL.md`：front matter 含 `name` 与 `description`、正文首行匹配 `# .+（<slug>）`、
+  步骤数 8–10、单步 < 200 字、UTF-8 ≤ 256 KiB。
 - AC-4 `url` 以 `/skills/<name>` 结尾，`package` / `docs` 存在；同一 `name` 不重复。
 - AC-5 `--help` 退出 0；无子命令退出 2；未知参数退出 1 并给出提示。
 

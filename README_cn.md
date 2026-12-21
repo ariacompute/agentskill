@@ -146,8 +146,9 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 8. …
 ```
 
-1. 首行是 `# 中文标题（slug）`，且**没有 YAML front matter**。agenthub 取首个 `# ` 行当标题；
-   agent 取目录名当技能名、首个非空行当描述。
+1. 文件以 YAML front matter 起始，必须含 `name: <slug>` 与 `description: ...`；正文首行是
+   `# 中文标题（slug）`。agenthub 取 front matter 后的首个 `# ` 行当标题；dsh 用 front matter 发现技能；
+   agent 取目录名当技能名。
 2. 正文只有一个**编号步骤列表**，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，agenthub 按
    编号行解析步骤序列。
 3. 其余信息都写成表格——元信息、置信度与降级、安全红线；不写长段散文。唯一例外是输出契约的
@@ -268,7 +269,7 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 
 `make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（66 项，内置本地 agenthub 替身的自包含
 验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
-单步不足 200 字、正文不超过 256 KiB、无 front matter）、五个子命令的 URL 守卫、尾斜杠规范化、
+单步不足 200 字、正文不超过 256 KiB、front matter 含 name/description）、五个子命令的 URL 守卫、尾斜杠规范化、
 restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、空列表守卫、
 `register`/`sync` 登录失败回落，以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
 未记录目录与 404 分支；CI 跑同一条命令：

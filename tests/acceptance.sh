@@ -55,6 +55,50 @@ for item in sys.argv[2:]:
 json.dump(state, open(path, "w", encoding="utf-8"))
 PY
 }
+set_manual_case() {
+    python3 - "$TMP/state.json" "$ROOT/skills/fault-scoping/SKILL.md" "$1" <<'PY'
+import json, sys
+state_path, manual_path, case = sys.argv[1:4]
+text = open(manual_path, encoding="utf-8").read()
+body = text.split("\n---", 1)[1].lstrip("\n")
+name = "fault-scoping"
+desc = "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。"
+if case == "wrong-name":
+    content = "---\nname: totally-wrong-name\ndescription: " + desc + "\n---\n\n" + body
+elif case == "missing-description":
+    content = "---\nname: " + name + "\n---\n\n" + body
+elif case == "bad-yaml":
+    content = "---\nname: " + name + "\ndescription: 定界: 输出结论\n---\n\n" + body
+elif case == "unclosed":
+    content = "---\nname: " + name + "\ndescription: " + desc + "\n\n" + body
+elif case == "dash-title":
+    content = "---\n\n" + body
+elif case == "legacy":
+    content = body
+elif case == "all-wrong-name":
+    content = None
+else:
+    raise SystemExit("unknown case: " + case)
+st = json.load(open(state_path, encoding="utf-8"))
+if case == "all-wrong-name":
+    st["manual_overrides"] = {
+        s: "---\nname: totally-wrong-name\ndescription: bad\n---\n\n" + body
+        for s in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")
+    }
+else:
+    st["manual_overrides"] = {name: content}
+json.dump(st, open(state_path, "w", encoding="utf-8"))
+PY
+}
+clear_manual_case() {
+    python3 - "$TMP/state.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+st = json.load(open(path, encoding="utf-8"))
+st.pop("manual_overrides", None)
+json.dump(st, open(path, "w", encoding="utf-8"))
+PY
+}
 manifest_has() {
     python3 - "$DEST/.agenthub-skills.json" "$1" <<'PY'
 import json, sys
@@ -78,23 +122,42 @@ assert len(reg["skills"]) == 4
 assert len({s["name"] for s in reg["skills"]}) == 4
 expected = ["search_terms", "graph_retrieve", "read_knowledge", "query",
             "neighbors", "path", "check_answerable"]
+
+def front_matter(text, slug):
+    """Strict parser for the simple YAML mapping used by SKILL.md front matter."""
+    assert text.startswith("---\n"), slug
+    lines = text.splitlines(keepends=True)
+    end = next((i for i in range(1, len(lines))
+                if lines[i].rstrip("\r\n") == "---"), None)
+    assert end is not None, slug
+    fields = {}
+    for line in lines[1:end]:
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_-]*): ?(.*)", line.rstrip("\r\n"))
+        assert m, (slug, line)
+        key, val = m.group(1), m.group(2)
+        if val.startswith('"'):
+            val = json.loads(val)
+        elif val.startswith("'"):
+            assert val.endswith("'") and len(val) >= 2, (slug, line)
+            val = val[1:-1].replace("''", "'")
+        else:
+            # YAML plain scalars cannot contain ": ", end with ":", contain " #",
+            # or have leading/trailing whitespace; quoting is required otherwise.
+            assert ": " not in val and not val.endswith(":") \
+                and " #" not in val and val == val.strip(), (slug, line)
+        fields[key] = val
+    return fields, "".join(lines[end + 1:]).lstrip("\n")
+
 for s in reg["skills"]:
     package = root / s["package"]
     docs = root / s["docs"]
     assert package.is_dir() and package.name == s["name"], s["name"]
     raw = docs.read_bytes()
     text = raw.decode("utf-8")
-    assert text.startswith("---\n"), s["name"]
-    end = text.find("\n---", 4)
-    assert end != -1, s["name"]
-    fields = dict(
-        line.split(": ", 1)
-        for line in text[4:end].splitlines()
-        if ": " in line
-    )
+    fields, body = front_matter(text, s["name"])
+    assert set(fields) == {"name", "description"}, s["name"]
     assert fields.get("name") == s["name"], s["name"]
-    assert fields.get("description"), s["name"]
-    body = text[end + 4:].lstrip("\n")
+    assert fields.get("description") == s["description"], s["name"]
     lines = body.splitlines()
     assert re.fullmatch(r"# .+（" + re.escape(s["name"]) + r"）", lines[0]), s["name"]
     steps = [l for l in lines if re.match(r"^\d+\. ", l)]
@@ -186,7 +249,8 @@ def skill_rows():
         if not os.path.isfile(path) or name in removed:
             continue
         raw = open(path, "rb").read()
-        rows.append({"name": name, "id": "skill-" + name, "version": "1.0.0",
+        rows.append({"name": name, "id": "skill-" + name,
+                     "version": state().get("record_version", "1.0.0"),
                      "content": raw.decode("utf-8"), "bytes": len(raw),
                      "sha256": hashlib.sha256(raw).hexdigest()})
     return rows
@@ -254,10 +318,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if row is None or row["name"] in st.get("missing_manual", []):
                 self.send_json(404, {"error": "no manual"})
                 return
+            content = st.get("manual_overrides", {}).get(row["name"], row["content"])
+            raw = content.encode("utf-8")
             body = {"resource_id": rid, "name": row["name"], "version": row["version"],
-                    "title": manual_title(row["content"]),
-                    "content": row["content"],
-                    "bytes": row["bytes"], "sha256": row["sha256"]}
+                    "title": manual_title(content),
+                    "content": content,
+                    "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
             if row["name"] == st.get("tamper_sha"):
                 body["sha256"] = "0" * 64
             self.send_json(200, body)
@@ -625,6 +691,64 @@ else
     expect_contains "$TMP/partial-cred" "AGENTHUB_PASSWORD is empty" "partial credentials rejected explicitly"
 fi
 set_state 'login_fail=false'
+
+# --- F4: pull front matter validation and distinguishable diagnostics ------
+FM_DEST="$TMP/fm-dest"
+fm_pull() {
+    AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$FM_DEST" \
+        "$SCRIPT" pull --via host --apply >"$TMP/fm-pull.log" 2>&1
+}
+expect_fm_fail() {
+    local case="$1" diagnostic="$2" label="$3"
+    rm -rf "$FM_DEST"
+    set_manual_case "$case"
+    if fm_pull; then
+        expect_contains "$TMP/fm-pull.log" "skip fault-scoping: response failed validation" "$label"
+    else
+        bad "$label (unexpected non-zero exit)"
+    fi
+    expect_contains "$TMP/fm-pull.log" "$diagnostic" "$label diagnostic"
+    if [ -f "$FM_DEST/fault-scoping/SKILL.md" ]; then
+        bad "$label (no file written)"
+    else
+        ok "$label (no file written)"
+    fi
+}
+expect_fm_fail wrong-name "manual front matter name 'totally-wrong-name' does not match 'fault-scoping'" "F4 wrong front matter name rejected"
+expect_fm_fail missing-description "manual front matter is malformed (expected name/description)" "F4 missing description rejected"
+expect_fm_fail bad-yaml "unquoted description contains YAML delimiter" "F4 unquoted YAML delimiter rejected"
+expect_fm_fail unclosed "manual front matter is unclosed (missing closing ---)" "F4 unclosed front matter rejected"
+expect_fm_fail dash-title "manual front matter is unclosed" "F4 leading --- horizontal rule rejected"
+
+rm -rf "$FM_DEST"
+set_manual_case legacy
+set_state 'record_version="1.1.1"'
+if fm_pull; then
+    expect_contains "$TMP/fm-pull.log" "warning: manual fault-scoping has no YAML front matter" "F4 legacy manual accepted with warning"
+else
+    bad "F4 legacy manual accepted with warning"
+fi
+set_state 'record_version="1.2.0"'
+expect_fm_fail legacy "manual v1.2.0 requires YAML front matter (expected name/description)" "F4 v1.2.0 record requires front matter"
+
+rm -rf "$FM_DEST"
+clear_manual_case
+if fm_pull; then
+    expect_contains "$TMP/fm-pull.log" "pulled 4 skill(s)" "F4 v1.2.0 manuals with v1.2.0 records accepted"
+else
+    bad "F4 v1.2.0 manuals with v1.2.0 records accepted"
+fi
+
+rm -rf "$FM_DEST"
+set_manual_case all-wrong-name
+if fm_pull; then
+    bad "F4 nothing pulled exits non-zero"
+else
+    expect_contains "$TMP/fm-pull.log" "nothing pulled: all 4 approved manual(s) failed validation" "F4 nothing pulled exits non-zero"
+    expect_contains "$TMP/fm-pull.log" "upgrade this script to v1.2.0+" "F4 nothing pulled suggests version mismatch"
+fi
+clear_manual_case
+set_state 'record_version="1.0.0"'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

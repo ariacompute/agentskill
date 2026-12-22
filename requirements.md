@@ -38,7 +38,8 @@
 
 通用约束：
 
-- **SK-1.5 格式**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填；正文首行
+- **SK-1.5 格式**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填，
+  `description` 必须与 `registry/skills.json` 对应条目逐字一致；正文首行
   `# 中文标题（slug）`，正文只有一个编号步骤列表，8–10 步，每步不足 200 字；其余信息用表格。
   **唯一例外**：输出契约可附一个 fenced `json` 代码块作为字段示例，不计入步骤、也不承载元信息；
   agenthub 的 `skillStepLine` 只认 `N.` / `-` 行，会整段忽略代码块（真实 `/manual` 端点已逐字返回
@@ -80,7 +81,7 @@
   | --- | --- |
   | `name` | 与目录名一致，且在数组内唯一 |
   | `description` | 非空中文摘要，说明场景与产出 |
-  | `version` | 语义化版本；正文变更必须递增 |
+  | `version` | 语义化版本；正文或格式契约变更必须递增，并与手册 `| 版本 |` 行同步 |
   | `repository` | `https://github.com/ariacompute/agentskill` |
   | `url` | `file:///var/lib/agenthub/files/<namespace>/skills/<slug>`（目录） |
   | `tags` | 含 `skill`、`research`、技能名与需求编号 |
@@ -116,13 +117,16 @@
 
   | 字段 | 用途 |
   | --- | --- |
-  | `content` | 正文，必须存在且以 `# ` 开头 |
+  | `content` | 正文，必须存在；允许以 YAML front matter 起始，front matter 后的正文首行必须是 `# ` |
   | `bytes` | UTF-8 字节数，给出时必须等于实际长度 |
   | `sha256` | 正文摘要，必须与实际计算值一致 |
   | `name` / `version` / `title` / `resource_id` | 记录元信息；写入以记录 `name` 为目录名 |
 
-- **SK-4.3 写盘前校验**：slug 安全、正文以 `# ` 开头、UTF-8 ≤ 256 KiB、`sha256` 一致、`bytes`
-  一致（若给出）。任一项失败即跳过该技能，不写半份文件。
+- **SK-4.3 写盘前校验**：slug 安全、front matter 校验（存在时严格解析，`name` 等于该技能名、
+  `description` 非空，畸形 front matter 与缺失 `# ` 标题须给出可区分诊断；记录 `version ≥ 1.2.0`
+  时强制要求 front matter，低版本仅告警并接受）、front matter 后的正文首行以 `# ` 开头、
+  UTF-8 ≤ 256 KiB、`sha256` 一致、`bytes` 一致（若给出）。任一项失败即跳过该技能，不写半份文件；
+  若全部已批准手册均被跳过，`pull` 以非零退出并提示手册与脚本版本不一致。
 - **SK-4.4 覆盖决策**：
 
   | 本地状态 | 动作 |
@@ -181,8 +185,9 @@
 
 - AC-1 `bash -n scripts/agenthub-skill-source.sh` 退出 0。
 - AC-2 `python3 -m json.tool` 对两份 registry JSON 均退出 0；`skills` 恰好四条。
-- AC-3 四份 `SKILL.md`：front matter 含 `name` 与 `description`、正文首行匹配 `# .+（<slug>）`、
-  步骤数 8–10、单步 < 200 字、UTF-8 ≤ 256 KiB。
+- AC-3 四份 `SKILL.md`：front matter 严格可解析、含且仅含 `name` 与 `description`，`name` 等于
+  slug 且 `description` 与 `registry/skills.json` 对应条目逐字一致；正文首行匹配
+  `# .+（<slug>）`、步骤数 8–10、单步 < 200 字、UTF-8 ≤ 256 KiB。
 - AC-4 `url` 以 `/skills/<name>` 结尾，`package` / `docs` 存在；同一 `name` 不重复。
 - AC-5 `--help` 退出 0；无子命令退出 2；未知参数退出 1 并给出提示。
 
@@ -220,6 +225,9 @@
   `pull`/`bind-skills` 仍失败；没有 key 或半套凭据明确报错。
 - AC-23 docker 实测：`make verify-docker` 在一次性非 root 容器中跑通 `install --apply` 与容器侧
   `pull --apply`（含 `docker exec -u root chmod`），文件容器用户可读且权限 0755/0644。
+- AC-24 `pull` 的 front matter 校验：`name` 不符、`description` 缺失、front matter 未闭合或
+  标量含非法 YAML 分隔符时 fail-closed，且不写文件；无 front matter 的旧格式在记录版本 < 1.2.0
+  时告警并接受，在版本 ≥ 1.2.0 时 fail-closed；全部已批准手册失败时 `pull` 非零退出。
 
 自动化回归：`make verify` 运行 `tests/acceptance.sh`，用本地 agenthub 替身覆盖上述可离线断言；
 `.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。`make verify-docker` 可选地

@@ -45,9 +45,12 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 
 ### SKILL.md 的三处格式同时被 agenthub 与 agent 读取
 
-1. **首行块**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填；正文首行仍是
-   `# 中文标题（slug）`。agenthub 与 mock 取 front matter 后的首个 `# ` 行当 `title`，dsh 用 front
-   matter 的 `name` / `description` 发现技能，agent 仍以目录名当技能名。
+1. **首行块**：以 YAML front matter 起始，`name: <slug>` 与 `description: ...` 必填，且
+   `description` 与 `registry/skills.json` 对应条目逐字一致（同一句话的两份拷贝，改一处必须同步
+   另一处）；正文首行仍是 `# 中文标题（slug）`。agenthub 与 mock 取 front matter 后的首个 `# `
+   行当 `title`，dsh 用 front matter 的 `name` / `description` 发现技能，agent 仍以目录名当技能名。
+   **手册与同步脚本必须同时升级**：旧版脚本遇到带 front matter 的新手册会静默跳过全部技能；
+   改动手册格式时必须同步脚本校验、载荷 `version` 与两份发布说明。
 2. **正文只有一个编号步骤列表**：`1.` … `N.`，8–10 步，每步不足 200 字；不混入无序 `-` 步骤，
    否则 agenthub 的步骤解析与 agent 的阅读顺序会不一致。
 3. **其余信息写成表格**：元信息、置信度与降级、安全红线都用 `| 项 | 内容 |`，不用长段散文。
@@ -89,8 +92,10 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
   owner 会话（即使也设置了 `AGENTHUB_API_KEY`，key 的 `IsOwner=false` 看不到 restricted 记录），
   cookie 放 `mktemp` 文件并在 `trap` 里退出即删；缺少邮箱/密码时才用 `AGENTHUB_API_KEY`。登录
   失败且同时有 key 时，`register`/`sync` 告警并回落 key，`pull`/`bind-skills` 直接失败。
-- 写盘前必须校验：slug 匹配 `^[a-z0-9][a-z0-9-]*$`；正文以 `# ` 开头；UTF-8 ≤ 256 KiB；
-  `sha256` 与响应一致；`bytes` 若给出也必须一致。
+- 写盘前必须校验：slug 匹配 `^[a-z0-9][a-z0-9-]*$`；有 front matter 时严格解析并校验
+  `name` == 技能名、`description` 非空（记录 `version ≥ 1.2.0` 时强制要求 front matter，旧版本
+  仅告警并接受）；正文首行以 `# ` 开头；UTF-8 ≤ 256 KiB；`sha256` 与响应一致；`bytes` 若给出
+  也必须一致。全部已批准手册校验失败时以非零退出，并提示手册/脚本版本不一致。
 - `pull` 的覆盖规则：先按 manifest 判定归属——无记录的已存在目录一律 `skip-unrecorded`（即使与
   上游逐字节相同，也不会被纳入 manifest），本地漂移走 `skip-drift`，两者都只有 `--force` 才覆盖；
   有记录且本地与上游一致为 `skip-unchanged`，有记录且上游已变为 `update`；`--prune` 只删 manifest
@@ -135,7 +140,7 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 
 ## 验证
 
-改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`，66 项）。验收脚本内置带身份语义
+改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`，88 项）。验收脚本内置带身份语义
 的本地 agenthub 替身，无需 docker 或 live 服务即可覆盖离线门禁、五个子命令的 URL 前缀守卫、
 尾斜杠规范化、弃用告警时序、替身的 namespace/status 过滤与标题解析、restricted 可见性（API key
 不可见、owner 会话可拉取/绑定）、空列表守卫、登录失败回落，以及 pull 的创建/幂等/摘要篡改/
@@ -152,13 +157,36 @@ import json, pathlib, re
 reg = json.loads(pathlib.Path('registry/skills.json').read_text(encoding='utf-8'))
 assert len(reg['skills']) == 4
 assert len({s['name'] for s in reg['skills']}) == 4
+
+def front_matter(text):
+    assert text.startswith('---\n')
+    lines = text.splitlines(keepends=True)
+    end = next(i for i in range(1, len(lines)) if lines[i].rstrip('\r\n') == '---')
+    fields = {}
+    for line in lines[1:end]:
+        m = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_-]*): ?(.*)', line.rstrip('\r\n'))
+        assert m, line
+        key, val = m.group(1), m.group(2)
+        if val.startswith('"'):
+            val = json.loads(val)
+        elif val.startswith("'"):
+            assert val.endswith("'") and len(val) >= 2
+            val = val[1:-1].replace("''", "'")
+        else:
+            assert ': ' not in val and not val.endswith(':') and ' #' not in val and val == val.strip(), line
+        fields[key] = val
+    return fields, ''.join(lines[end + 1:]).lstrip('\n')
+
 for s in reg['skills']:
     assert pathlib.Path(s['package']).is_dir(), s['name']
     assert pathlib.Path(s['package']).name == s['name'], s['name']
     raw = pathlib.Path(s['docs']).read_bytes()
     text = raw.decode('utf-8')
-    lines = text.splitlines()
-    assert not text.startswith('---'), s['name']
+    fields, body = front_matter(text)
+    assert set(fields) == {'name', 'description'}, s['name']
+    assert fields['name'] == s['name'], s['name']
+    assert fields['description'] == s['description'], s['name']
+    lines = body.splitlines()
     assert re.fullmatch(r'# .+（' + re.escape(s['name']) + r'）', lines[0]), s['name']
     steps = [l for l in lines if re.match(r'^\d+\. ', l)]
     assert 8 <= len(steps) <= 10, (s['name'], len(steps))
@@ -179,9 +207,10 @@ PY
 
 ## 变更检查清单
 
-- [ ] front matter 含 `name: <slug>` 与 `description`，正文首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字。
+- [ ] front matter 含 `name: <slug>` 与 `description`（与 `skills.json.description` 逐字一致），正文首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字。
 - [ ] 内容纪律（SK-1.8）：预算写明「不含步骤数」、无链路追踪、无 `completeness=unknown`、步骤只用能力名且带映射表。
 - [ ] 目录名 = `skills.json.name` = `url` 末段；`package` / `docs` 指向存在的文件。
-- [ ] 正文改动会改变 sha256：已部署实例需重跑 `sync`（或 `install`）与 `pull` 才会更新。
+- [ ] 正文改动会改变 sha256：递增 `skills.json` 的 `version`（及手册 `| 版本 |` 行），同步两份发布说明，已部署实例需同时升级脚本并重跑 `sync`（或 `install`）与 `pull` 才会更新；改了手册格式就必须同步脚本校验、载荷版本与发布说明。
+- [ ] `task.md` §1 基线表（字节 / 步数 / 最长步 / sha256）与 §3 正文按最新手册刷新。
 - [ ] 新子命令默认 dry-run；凭据仍只从环境读；写盘校验不被绕过。
 - [ ] `README_cn.md` 的命令与选项同步更新。

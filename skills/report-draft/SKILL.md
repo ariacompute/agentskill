@@ -8,7 +8,7 @@ description: 运维报告起草：按故障报告与巡检报告两类章节，�
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | report-draft |
-| 版本 | 1.1.1 |
+| 版本 | 1.2.0 |
 | 需求编号 | F4-01 |
 | 触发场景 | 故障处置完成后需要起草报告、周期性巡检需要出报告；单次取证默认查询预算 10 次（工具调用次数，不含步骤数） |
 | 输入来源 | 已入库告警与工单时间线、指标与日志摘要、AgentMem 知识与历史报告、人工补充说明；步骤用能力名，实际工具名以 `tools/list` 返回名称与 schema 为准（前缀随客户端变化），不可用能力须注明未授权或未配置 |
@@ -65,7 +65,7 @@ description: 运维报告起草：按故障报告与巡检报告两类章节，�
 ```json
 {
   "skill": "report-draft",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "ai_generated": true,
   "requires_human_confirm": true,
   "report_type": "fault",

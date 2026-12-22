@@ -442,13 +442,14 @@ cmd_pull() {
     read_manifest >"$manifest"
     if [ ! -s "$manifest" ]; then printf '{}' >"$manifest"; fi
 
-    local name id version
+    local name id version checked=0
     while IFS=$'\t' read -r name id version; do
         if [ -z "$name" ] || [ -z "$id" ]; then continue; fi
         if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
             note "skip $name: not a safe slug"
             continue
         fi
+        checked=$((checked + 1))
         api_call GET "/api/resources/$id/manual"
         if [ "$last_status" != "200" ]; then
             note "skip $name: manual HTTP $last_status"
@@ -457,20 +458,66 @@ cmd_pull() {
         printf '%s' "$last_body" >"$TMP_DIR/manual.json"
         local sha
         if ! sha=$(python3 - "$TMP_DIR/downloads" "$name" "$TMP_DIR/manual.json" <<'PY'
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 outdir, name, path = sys.argv[1:4]
 body = json.load(open(path, encoding="utf-8"))
 content = body.get("content") or ""
-visible = content
-if visible.startswith("---\n"):
-    end = visible.find("\n---", 4)
-    if end != -1:
-        visible = visible[end + 4:].lstrip("\n")
-if not visible.startswith("# "):
-    raise SystemExit("manual does not start with a markdown title")
 raw = content.encode("utf-8")
 if len(raw) > 256 << 10:
     raise SystemExit("manual exceeds 256 KiB")
+
+def parse_front_matter(text):
+    """Return (fields, body) for YAML front matter, or (None, text)."""
+    if not text.startswith("---\n"):
+        return None, text
+    lines = text.splitlines(keepends=True)
+    end = next((i for i in range(1, len(lines))
+                if lines[i].rstrip("\r\n") == "---"), None)
+    if end is None:
+        raise SystemExit("manual front matter is unclosed (missing closing ---)")
+    fields = {}
+    for line in lines[1:end]:
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_-]*): ?(.*)", line.rstrip("\r\n"))
+        if not m:
+            raise SystemExit("manual front matter is malformed (expected 'key: value' lines)")
+        key, val = m.group(1), m.group(2)
+        if val.startswith('"'):
+            try:
+                val = json.loads(val)
+            except Exception:
+                raise SystemExit("manual front matter is malformed (bad quoted %s)" % key)
+        elif val.startswith("'"):
+            if not val.endswith("'") or len(val) < 2:
+                raise SystemExit("manual front matter is malformed (bad quoted %s)" % key)
+            val = val[1:-1].replace("''", "'")
+        elif ": " in val or val.endswith(":") or " #" in val or val != val.strip():
+            raise SystemExit("manual front matter is malformed (unquoted %s contains YAML delimiter)" % key)
+        fields[key] = val
+    return fields, "".join(lines[end + 1:]).lstrip("\n")
+
+def version_at_least(record_version, minimum):
+    try:
+        parts = [int(p) for p in str(record_version or "").split(".")[:3]]
+        return tuple(parts + [0] * (3 - len(parts))) >= minimum
+    except ValueError:
+        return False
+
+fields, visible = parse_front_matter(content)
+if fields is not None:
+    if fields.get("name") != name:
+        raise SystemExit("manual front matter name %r does not match %r" % (fields.get("name"), name))
+    if not fields.get("description"):
+        raise SystemExit("manual front matter is malformed (expected name/description)")
+elif version_at_least(body.get("version"), (1, 2, 0)):
+    raise SystemExit("manual v%s requires YAML front matter (expected name/description); upgrade the manual or the sync script" % body.get("version"))
+else:
+    print("warning: manual %s has no YAML front matter (legacy format); v1.2.0+ manuals require name/description" % name, file=sys.stderr)
+
+if not visible.startswith("# "):
+    if fields is not None:
+        raise SystemExit("manual body after front matter does not start with a markdown title")
+    raise SystemExit("manual does not start with a markdown title or YAML front matter")
+
 digest = hashlib.sha256(raw).hexdigest()
 if digest != body.get("sha256"):
     raise SystemExit("sha256 mismatch: server claims %s" % body.get("sha256"))
@@ -518,8 +565,8 @@ PY
     done <"$listing"
 
     if [ ! -s "$plan" ]; then
-        note "nothing pulled"
-        return 0
+        note "nothing pulled: all $checked approved manual(s) failed validation; if the manuals start with YAML front matter, upgrade this script to v1.2.0+ (manuals and script must be upgraded together)"
+        return 1
     fi
 
     local writes=0

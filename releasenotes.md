@@ -29,14 +29,17 @@ The repository contains no server, agent runtime, model call or database code.
 | `report-draft` | F4-01 | Drafts incident and inspection reports from the stored timeline and evidence, marking every field that needs review |
 | `knowledge-qa` | F4-04 | Checks answerability first, then answers with `concept_id@version#content_hash` citations |
 
-Every manual is a single `SKILL.md` with a `# 中文标题（slug）` first line, no YAML
-front matter, one numbered step list of 8–10 steps under 200 characters each, and
-tables for metadata, confidence and safety rules, plus one fenced `json` output example that is
-ignored by the step parser. Those three shapes are read by
-different consumers — agenthub takes the first `# ` line as the title and
-numbered lines as steps; the agent takes the directory name as the skill name and
-the first non-empty line as the description — so they are treated as a format
-contract, not a style choice.
+Every manual is a single `SKILL.md` that starts with YAML front matter (`name: <slug>` and
+`description: ...`, where `description` matches the payload entry verbatim), followed by a
+`# 中文标题（slug）` first body line, one numbered step list of 8–10 steps under 200
+characters each, and tables for metadata, confidence and safety rules, plus one fenced `json`
+output example that is ignored by the step parser. Those shapes are read by
+different consumers — agenthub takes the first `# ` line after the front matter as the title
+and numbered lines as steps; dsh uses the front matter's `name` and `description` for skill
+discovery; the agent takes the directory name as the skill name — so they are treated as a
+format contract, not a style choice. Since v1.2.0 the sync script also validates front matter on
+`pull`; older front-matter-less manuals remain accepted by v1.2.0+ scripts with a warning
+when the record version is below 1.2.0.
 
 ## 3. Registry payloads
 
@@ -101,8 +104,12 @@ fail rather than hiding a visibility error.
 - Fetches each manual through `GET /api/resources/{id}/manual`; any non-200
   answer skips that skill and prints the HTTP status. A 404 means the record has
   no readable manual, or the image predates the route.
-- Validates before writing: safe slug, body starts with `# `, UTF-8 body at most
-  256 KiB, `sha256` matches the response, and `bytes` matches when supplied.
+- Validates before writing: safe slug, YAML front matter when present (`name` equals the
+  skill slug and `description` is non-empty; required for record version ≥ 1.2.0, warned
+  and accepted for older versions), first body line starts with `# `, UTF-8 body at most
+  256 KiB, `sha256` matches the response, and `bytes` matches when supplied. When every
+  approved manual fails validation, `pull` exits non-zero with a diagnostic that mentions
+  the manual/script version mismatch.
 - Records `{name: {resource_id, sha256}}` in `.agenthub-skills.json`. Only
   `create` and `update` change the manifest. A missing or legacy manifest makes
   every existing directory `skip-unrecorded` even when its bytes match upstream;
@@ -128,7 +135,7 @@ owned by another user cannot cause `EACCES` on the usual path.
   findings are handed to a human.
 - Outputs carry no credentials, tokens, internal addresses or personal data.
 - The script never stores credentials; every write is checked for slug safety,
-  size, hash and prefix before it replaces an existing copy.
+  front matter consistency, size, hash and prefix before it replaces an existing copy.
 
 ## 7. Documentation
 
@@ -152,6 +159,14 @@ measured digests and open items.
   `IsOwner=false` and cannot see newly synced (restricted) records for
   `pull`/`bind-skills`. `AGENTHUB_API_KEY` is now only the fallback when no
   email/password are supplied (and for `register`/`sync` after a failed login).
+- **YAML front matter added to manuals** (`v1.2.0`). All four `SKILL.md` files now start
+  with `name: <slug>` and `description: <中文摘要>` (identical to the payload description),
+  and `registry/skills.json` versions moved from `1.1.1` to `1.2.0`. **Manuals and the sync
+  script must be upgraded together**: a pre-1.2.0 script rejects v1.2.0 manuals with
+  `manual does not start with a markdown title` and skips all four skills while still exiting
+  0. Upgrade `scripts/agenthub-skill-source.sh` to v1.2.0+ before running `install --apply`,
+  `register --apply` and `sync --apply`. v1.2.0+ scripts still read older front-matter-less
+  manuals (with a warning) as long as the record version is below 1.2.0. See §13.
 
 ## 9. Prerequisites and compatibility
 
@@ -166,20 +181,22 @@ measured digests and open items.
 
 ## 10. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (66
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (88
 checks), a self-contained identity-aware mock-agenthub suite covering offline
 checks, the URL guard on all five subcommands, trailing-slash normalisation,
 deprecation-warning timing, the mock's namespace/status filtering, restricted
 visibility (API key cannot see records; owner session can pull/bind them), the
-empty-listing guard, login-failure fallback for `register`/`sync`, and the pull
-branches (drift, `--force`, `--prune`, unrecorded, tampered digests, 404).
+empty-listing guard, login-failure fallback for `register`/`sync`, the pull
+front-matter validation matrix (wrong `name`, missing `description`, unquoted YAML
+delimiter, unclosed block, legacy format and version gate, all-invalid non-zero exit),
+and the pull branches (drift, `--force`, `--prune`, unrecorded, tampered digests, 404).
 `make verify-docker` (12 checks, optional) exercises the real `install --apply`
 and container-side `pull --apply` docker commands in throwaway non-root
 containers. Offline checks
 include JSON parsing of both registry files and the format guard over the four
 manuals (four records,
 unique names, 8–10 numbered steps, under 200 characters per step, under 256 KiB,
-no front matter, tools in canonical order). Script behaviour is pinned by `--help` (exit 0), no subcommand
+front matter with `name` matching the slug and `description` matching the payload, tools in canonical order). Script behaviour is pinned by `--help` (exit 0), no subcommand
 (exit 2) and an unknown argument (exit 1); `install` in dry-run prints the two
 docker commands and reports four manuals.
 
@@ -190,9 +207,10 @@ chain are AC-10–AC-17 in `requirements.md`.
 
 ## 11. v1.1.0 — content enrichment (2026-12-21)
 
-The four manuals keep their exact structure (first-line title, no front matter,
-8–10 numbered steps, tables, one JSON block, canonical tool whitelist) and only
-change wording inside existing cells and steps. They now fold in ongrid-style
+At v1.1.0 the four manuals kept their exact structure (first-line title with no front
+matter at that version, 8–10 numbered steps, tables, one JSON block, canonical tool
+whitelist) and only changed wording inside existing cells and steps. v1.2.0 later adds
+YAML front matter — see §13. That release folded in ongrid-style
 RCA guidance: metric/log/trace correlation, topology blast-radius, correlation
 is not root cause, a default query budget of 10 with 401/403 stop and bounded
 429 retry, and runtime tool discovery from `tools/list`. Version fields in the
@@ -221,3 +239,29 @@ structure and tool whitelist are unchanged:
 Versions in the four manuals, `registry/skills.json` and the README examples move
 from 1.1.0 to 1.1.1; `task.md` records the new baselines. The static guard gains
 matching assertions and `make verify` still passes all 66 checks.
+
+## 13. v1.2.0 — dsh-compatible front matter and pull validation (2026-12-22)
+
+Closes findings F1–F6 from completeness assessment v8. This is a **format contract
+change** and therefore a minor version bump:
+
+- All four `SKILL.md` files start with YAML front matter: `name: <slug>` (equal to the
+  directory name) and `description: <中文摘要>` (verbatim copy of the corresponding
+  `registry/skills.json` description). The first body line is still `# 中文标题（slug）`,
+  which keeps agenthub's `/manual` title and step parsing unchanged.
+- `registry/skills.json` versions (and each manual's `| 版本 |` / JSON example version)
+  move from `1.1.1` to `1.2.0`; `task.md` refreshes the byte counts and sha256 baselines.
+- **Migration (mandatory)**: manuals and `scripts/agenthub-skill-source.sh` must be upgraded
+  together. Deploy the v1.2.0+ script first, then run `install --apply` →
+  `register --apply` → `sync --apply` → `pull --apply`. A pre-1.2.0 script with v1.2.0
+  manuals silently skips all four skills (`manual does not start with a markdown title`,
+  `nothing pulled`, exit 0). If a host is already in that state, upgrade the script and
+  re-run `pull --apply`; the manifest records only successful writes, so the four skills
+  will be created/updated on the next run.
+- Backward compatibility: v1.2.0+ scripts still accept front-matter-less manuals when the
+  record `version` is below 1.2.0, emitting a warning instead of failing.
+- `pull` now parses front matter strictly (no unquoted YAML delimiter in scalars), checks
+  `name` == skill slug and non-empty `description`, distinguishes malformed front matter
+  from a missing `# ` title, and exits non-zero when no manual was pulled at all.
+- Acceptance suite asserts `front matter description == payload description` and covers
+  malformed front matter, wrong `name`, missing `description`, and legacy-format cases.

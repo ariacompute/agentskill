@@ -26,11 +26,14 @@ install → register → sync → pull → bind-skills
 | `report-draft` | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草待复核报告 |
 | `knowledge-qa` | F4-04 | 先判知识库可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
 
-每份手册都是一个 `SKILL.md`：首行 `# 中文标题（slug）`，无 YAML front matter，正文只有一个
-8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格；输出契约另附一个 fenced `json` 示例块，
-步骤解析会整段忽略。这三处格式被不同消费方读取——agenthub
-取首个 `# ` 行当标题、`数字.` 行当步骤；agent 取目录名当技能名、首个非空行当描述——因此是格式
-契约，不是写作风格。
+每份手册都是一个 `SKILL.md`：以 YAML front matter 起始（`name: <slug>` 与
+`description: ...`，其中 `description` 与注册载荷条目逐字一致），正文首行
+`# 中文标题（slug）`，正文只有一个 8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格；
+输出契约另附一个 fenced `json` 示例块，步骤解析会整段忽略。这些格式被不同消费方读取——
+agenthub 取 front matter 之后首个 `# ` 行当标题、`数字.` 行当步骤；dsh 用 front matter 的
+`name` / `description` 发现技能；agent 取目录名当技能名——因此是格式契约，不是写作风格。
+自 v1.2.0 起脚本在 `pull` 时也校验 front matter；对记录版本低于 1.2.0 的旧格式手册，
+v1.2.0+ 脚本仍接受并打印告警。
 
 ## 三、注册载荷
 
@@ -86,8 +89,10 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
   先打印告警再返回。
 - 逐条 `GET /api/resources/{id}/manual`；非 200 一律跳过并打印 HTTP 状态。404 表示该记录没有
   可读手册，或镜像尚未包含该路由。
-- 写盘前校验：名称是安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、`sha256` 与响应
-  一致、`bytes` 给出时也必须一致。
+- 写盘前校验：名称是安全 slug、存在 front matter 时校验 `name` 等于技能名且 `description`
+  非空（记录版本 ≥ 1.2.0 强制要求 front matter，低版本仅告警并接受）、正文首行以 `# ` 开头、
+  UTF-8 正文不超过 256 KiB、`sha256` 与响应一致、`bytes` 给出时也必须一致。全部已批准手册
+  都校验失败时 `pull` 以非零退出，并给出手册/脚本版本不一致的排查提示。
 - 在目标目录的 `.agenthub-skills.json` 记录 `{name: {resource_id, sha256}}`；只有 `create` 与
   `update` 会改动 manifest。manifest 丢失或由旧版本写入时，同名目录即使字节一致也会判为
   `skip-unrecorded`，需从备份恢复或用 `--force` 重新收编。
@@ -106,7 +111,7 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
   `tools` 数组逐项对齐。不派单、不改配置、不重启、不扩缩容、不写知识或图谱、不跑计算、不重建索引。
 - `ai_generated` 与 `requires_human_confirm` 恒为 true；低置信度结论交人工。
 - 输出不含凭据、令牌、内网地址与个人隐私。
-- 脚本不保存凭据；每次覆盖前都做 slug、尺寸、哈希与首行校验。
+- 脚本不保存凭据；每次覆盖前都做 slug、front matter 一致性、尺寸、哈希与首行校验。
 
 ## 七、文档
 
@@ -124,6 +129,13 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
   即使也设置了 `AGENTHUB_API_KEY`，脚本仍先登录换取 owner 会话；因为 API key 的
   `IsOwner=false`，在 `pull`/`bind-skills` 中看不到新同步的 restricted 记录。
   `AGENTHUB_API_KEY` 仅在未提供邮箱密码时作为兜底（以及 `register`/`sync` 登录失败后的回落）。
+- **手册新增 YAML front matter**（`v1.2.0`）。四份 `SKILL.md` 顶部新增 `name: <slug>` 与
+  `description: <中文摘要>`（与注册载荷的 description 逐字一致），`registry/skills.json` 版本
+  由 `1.1.1` 升为 `1.2.0`。**手册与同步脚本必须同时升级**：旧版脚本遇到带 front matter 的
+  v1.2.0 手册会报 `manual does not start with a markdown title`，跳过全部四份技能却仍以 exit 0
+  结束。请先升级 `scripts/agenthub-skill-source.sh` 到 v1.2.0+，再执行 `install --apply`、
+  `register --apply`、`sync --apply`。v1.2.0+ 脚本仍接受无 front matter 的旧手册（记录版本低于
+  1.2.0 时告警）。详见第十三节。
 
 ## 九、前置与兼容性
 
@@ -135,14 +147,16 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 
 ## 十、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（66 项，内置带身份语义的本地
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（88 项，内置带身份语义的本地
 agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
 过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫、
-`register`/`sync` 登录失败回落，以及漂移、`--force`、`--prune`、未记录、摘要篡改与 404 分支）。
+`register`/`sync` 登录失败回落、pull 的 front matter 校验矩阵（`name` 不符、缺 `description`、
+未加引号 YAML 分隔符、未闭合、旧格式版本门与全部失败非零退出），以及漂移、`--force`、
+`--prune`、未记录、摘要篡改与 404 分支）。
 有 Docker 时可跑 `make verify-docker`（12 项，可选），在一次性非 root 容器里实测
 `install --apply` 与容器侧 `pull --apply` 的 docker 命令本体。离线检查包括两份 registry JSON 解析和四份手册的格式
-守卫（四条记录、名称唯一、8–10 个编号步骤、单步不足 200 字、正文不超过 256 KiB、无 front matter、
-工具按规范顺序）。脚本行为
+守卫（四条记录、名称唯一、front matter 含 `name`/`description` 且与载荷一致、8–10 个编号步骤、
+单步不足 200 字、正文不超过 256 KiB、工具按规范顺序）。脚本行为
 由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的 dry-run 会打印
 两条 docker 命令并报告四份手册。
 
@@ -152,8 +166,8 @@ agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃
 
 ## 十一、v1.1.0 内容增强（2026-12-21）
 
-四份手册的结构保持不变（首行标题、无 front matter、8–10 个编号步骤、表格、单一 JSON 块、
-工具按规范顺序），只在既有单元格与步骤内改写文字，吸收 ongrid 风格的 RCA 方法论：指标/日志/
+v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front matter、8–10 个编号步骤、表格、
+单一 JSON 块、工具按规范顺序），只在既有单元格与步骤内改写文字，吸收 ongrid 风格的 RCA 方法论：指标/日志/
 链路追踪关联、拓扑爆炸半径、相关不等于根因、默认查询预算 10 次与 401/403 停止、429 有限重试，
 以及以 `tools/list` 为准的运行时工具发现。手册、`registry/skills.json` 与 README 示例中的
 版本由 1.0.0 升为 1.1.0；`task.md` 更新了实测字节数与 sha256 基线。技能数量与交付链、验收套件
@@ -174,3 +188,24 @@ agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃
 
 四份手册、`registry/skills.json` 与 README 示例版本由 1.1.0 升为 1.1.1；`task.md` 更新基线。
 静态守卫补充对应断言，`make verify` 仍为 66 项全部通过。
+
+## 十三、v1.2.0 — dsh 兼容 front matter 与拉取校验（2026-12-22）
+
+修复完整度评估 v8 的发现 F1 – F6。本次为**格式契约变更**，按 minor 版本递增：
+
+- 四份 `SKILL.md` 顶部新增 YAML front matter：`name: <slug>`（等于目录名）与
+  `description: <中文摘要>`（与 `registry/skills.json` 对应条目逐字一致）。正文首行仍是
+  `# 中文标题（slug）`，agenthub 的 `/manual` 标题与步骤解析保持不变。
+- `registry/skills.json` 版本号（以及手册 `| 版本 |` 行与 JSON 示例中的版本）由 `1.1.1` 升为
+  `1.2.0`；`task.md` 刷新字节数与 sha256 基线。
+- **迁移（必须执行）**：手册与 `scripts/agenthub-skill-source.sh` 必须同时升级。先部署
+  v1.2.0+ 脚本，再依次执行 `install --apply` → `register --apply` → `sync --apply` →
+  `pull --apply`。旧版脚本遇到 v1.2.0 手册会报 `manual does not start with a markdown title`、
+  打印 `nothing pulled` 并以 exit 0 结束，静默跳过全部四份技能。若主机已处于该状态，升级脚本后
+  重跑 `pull --apply` 即可：manifest 只记录成功写入的技能，下次会补齐四份。
+- 向后兼容：v1.2.0+ 脚本仍接受记录 `version` 低于 1.2.0 的无 front matter 旧手册，仅打印告警。
+- `pull` 现严格解析 front matter（不允许标量中出现未加引号的 YAML 分隔符）、校验 `name` 等于
+  技能名且 `description` 非空，区分「front matter 畸形」与「缺少 `# ` 标题」，并在一份手册都
+  未拉下来时以非零退出。
+- 验收套件新增 `front matter description == 载荷 description` 断言，并覆盖畸形 front matter、
+  `name` 不符、缺 `description` 与旧格式等分支。

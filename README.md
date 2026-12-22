@@ -143,12 +143,17 @@ pull or a source whose namespace diverges from its endpoint.
 Each skill is one `SKILL.md` with three shapes that different consumers rely on:
 
 ```markdown
+---
+name: <slug>
+description: <中文摘要，与 registry/skills.json 的 description 逐字一致>
+---
+
 # 中文标题（slug）
 
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | <slug> |
-| 版本 | 1.1.1 |
+| 版本 | 1.2.0 |
 | 需求编号 | F4-0x |
 
 1. …
@@ -184,7 +189,7 @@ inside the agenthub container, not a file:
 {
   "name": "fault-scoping",
   "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
@@ -231,8 +236,11 @@ If the approved listing is empty, `pull` also inspects the registry source; when
 example an API key, which has `IsOwner=false`, instead of an owner session) or none are approved.
 If that source lookup itself is refused, `pull` prints a warning before returning.
 
-Before writing, `pull` validates the safe slug, the `# ` prefix, a UTF-8 body of at most
-256 KiB, the response `sha256`, and `bytes` when supplied. The destination records
+Before writing, `pull` validates the safe slug, front matter when present (strictly parsed,
+with `name` equal to the skill slug and non-empty `description`; required for record version
+≥ 1.2.0, warned and accepted for older versions), the `# ` first body line, a UTF-8 body of
+at most 256 KiB, the response `sha256`, and `bytes` when supplied. If every approved manual
+fails validation, `pull` exits non-zero. The destination records
 `{name: {resource_id, sha256}}` in `.agenthub-skills.json`; only `create` and `update` change the
 manifest. `--prune` deletes only directories recorded in the manifest that the source no longer
 lists — unrecorded directories are never removed automatically. Directories are `0755` and files
@@ -289,10 +297,11 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-`make verify` runs `bash -n` plus `tests/acceptance.sh` (66 checks), a self-contained suite with a
+`make verify` runs `bash -n` plus `tests/acceptance.sh` (88 checks), a self-contained suite with a
 local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
-(four records, unique names, dsh-compatible front matter, 8–10 numbered steps, under 200 characters
-per step, under 256 KiB), the URL guard on all five subcommands, trailing-slash normalisation, restricted
+(four records, unique names, strictly parsed front matter with `name` matching the slug and
+`description` matching the payload, 8–10 numbered steps, under 200 characters per step,
+under 256 KiB), the pull front-matter validation matrix, the URL guard on all five subcommands, trailing-slash normalisation, restricted
 visibility (API key cannot see restricted records; owner session can pull/bind them), the
 empty-listing guard, login-failure fallback for `register`/`sync`, and the pull branches for create,
 idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded directories and 404 manuals.

@@ -134,12 +134,17 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 每份技能都是一个 `SKILL.md`，其中三处形状被不同消费方依赖：
 
 ```markdown
+---
+name: <slug>
+description: <中文摘要，与 registry/skills.json 的 description 逐字一致>
+---
+
 # 中文标题（slug）
 
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | <slug> |
-| 版本 | 1.1.1 |
+| 版本 | 1.2.0 |
 | 需求编号 | F4-0x |
 
 1. …
@@ -171,7 +176,7 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 {
   "name": "fault-scoping",
   "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
@@ -216,8 +221,10 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 `IsOwner=false` 的 API key 而不是 owner 会话），或记录都未批准。若该源查询本身被拒绝，
 `pull` 会先打印告警再返回。
 
-写盘前，`pull` 会校验：安全 slug、正文以 `# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256`
-一致、`bytes` 给出时也一致。目标目录的 `.agenthub-skills.json` 记录
+写盘前，`pull` 会校验：安全 slug、front matter 存在时严格解析并校验 `name` 等于技能名且
+`description` 非空（记录版本 ≥ 1.2.0 强制要求 front matter，旧版本仅告警并接受）、正文首行以
+`# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256` 一致、`bytes` 给出时也一致；全部已批准
+手册都校验失败时以非零退出。目标目录的 `.agenthub-skills.json` 记录
 `{name: {resource_id, sha256}}`，只有 `create` 与 `update` 会改动它。`--prune` 只删除 manifest
 里记录、且源已不再列出的目录——未记录的目录永不自动删除。目录权限 `0755`，文件 `0644`。
 
@@ -267,9 +274,10 @@ pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源�
 
 ## 🧪 验证
 
-`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（66 项，内置本地 agenthub 替身的自包含
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（88 项，内置本地 agenthub 替身的自包含
 验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
-单步不足 200 字、正文不超过 256 KiB、front matter 含 name/description）、五个子命令的 URL 守卫、尾斜杠规范化、
+单步不足 200 字、正文不超过 256 KiB、front matter 严格解析且 `name` 等于 slug、`description` 与载荷一致）、
+pull 的 front matter 校验矩阵、五个子命令的 URL 守卫、尾斜杠规范化、
 restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、空列表守卫、
 `register`/`sync` 登录失败回落，以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
 未记录目录与 404 分支；CI 跑同一条命令：

@@ -69,8 +69,10 @@ install → register → sync → pull → bind-skills
 
 All four are **read-only**: the only tools they may call are `search_terms`, `graph_retrieve`,
 `read_knowledge`, `query`, `neighbors`, `path` and `check_answerable`. The seven tools apply to
-all four manuals and match each manual's "allowed tools" table and the `tools` array in
-`registry/skills.json` item for item. `check_answerable` is a general graph tool, not a knowledge-QA-only one.
+all four manuals and match each manual's "allowed tools" table, its capability-to-tool mapping
+table (the shared allowed-tool whitelist, used on demand — not every skill calls every capability),
+and the `tools` array in `registry/skills.json` item for item. `check_answerable` is a general graph
+tool, not a knowledge-QA-only one.
 They never dispatch work, change configuration, restart or scale a service, write knowledge or
 the graph, run computations or rebuild an index.
 
@@ -132,11 +134,12 @@ the script honours it with a warning when `AGENT_RSI_SKILLS_DIR` is unset, and w
 ignored when both are set — never silently falling back to the default directory. The warning is
 emitted after argument parsing, so `--help` stays clean.
 
-All five subcommands verify before acting that every `url` in
-`registry/skills.json` starts with `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` (dry runs too).
-A trailing slash on `AGENTHUB_FILES_DIR` is normalised first. Overriding the files root or the
-namespace without updating the payload fails fast rather than producing manuals that return 404 on
-pull or a source whose namespace diverges from its endpoint.
+`install` / `register` / `sync` verify before acting that every `url` in
+`registry/skills.json` starts with `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` (dry runs too),
+normalising a trailing slash on `AGENTHUB_FILES_DIR` first. `pull` / `bind-skills` do not depend on
+that install-only directory: they only check that the payload URL's namespace segment matches
+`$NAMESPACE`. Overriding the files root or the namespace without updating the payload fails fast
+rather than producing manuals that return 404 on pull or querying a mismatched namespace.
 
 ## 📄 Skill format
 
@@ -153,7 +156,7 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | <slug> |
-| 版本 | 1.2.0 |
+| 版本 | 1.3.0 |
 | 需求编号 | F4-0x |
 
 1. …
@@ -189,7 +192,7 @@ inside the agenthub container, not a file:
 {
   "name": "fault-scoping",
   "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
@@ -219,8 +222,10 @@ must be changed to an address it can reach.
 
 ## 🛡 Pull rules
 
-`pull` reads approved `kind=skill` records in the namespace, 100 per page, then fetches each
-manual and decides what to do with the local copy:
+`pull` reads approved `kind=skill` records in the namespace, 100 per page, resolves each skill name
+to its **highest semantic version** (agenthub's dedup key is `(namespace, name, version)`, so a
+version bump leaves old records in the catalogue), logs ignored superseded records, then fetches
+each selected manual and decides what to do with the local copy:
 
 | Local state | Action |
 | --- | --- |
@@ -230,17 +235,20 @@ manual and decides what to do with the local copy:
 | Local sha256 equals the manifest record, upstream changed | `update` |
 | Local sha256 drifted from the manifest | `skip-drift`; `--force` overwrites |
 
-If the approved listing is empty, `pull` also inspects the registry source; when its
-`last_sync_count` is greater than zero it exits non-zero with an error instead of reporting
-"nothing to pull" and returning 0, because the current identity cannot see the synced records (for
-example an API key, which has `IsOwner=false`, instead of an owner session) or none are approved.
-If that source lookup itself is refused, `pull` prints a warning before returning.
+If the approved listing is empty, `pull` first checks the unfiltered `kind=skill` listing: visible
+but unapproved records (curation) simply produce a warning. An owner session sees every record, so
+an empty listing means the records were curated/deleted and `last_sync_count` is stale — also a
+warning, not an error. Only a non-owner identity (an API key with `IsOwner=false`) inspects the
+registry source's `last_sync_count`: when it is greater than zero `pull` exits non-zero instead of
+silently returning 0, and when that lookup is refused (403) it prints an actionable warning about
+using an owner session rather than requiring `sources:manage` beyond `resources:read`.
 
 Before writing, `pull` validates the safe slug, front matter when present (strictly parsed,
-with `name` equal to the skill slug and non-empty `description`; required for record version
-≥ 1.2.0, warned and accepted for older versions), the `# ` first body line, a UTF-8 body of
-at most 256 KiB, the response `sha256`, and `bytes` when supplied. If every approved manual
-fails validation, `pull` exits non-zero. The destination records
+with **exactly** `name` and `description`, `name` equal to the skill slug and non-empty
+`description`; required for record version ≥ 1.2.0, warned and accepted for older versions), the
+`# ` first body line, a UTF-8 body of at most 256 KiB, the response `sha256`, and `bytes` when
+supplied. If every approved manual fails validation, `pull` exits non-zero. `pulled N skill(s)`
+counts distinct skills, not catalogue records. The destination records
 `{name: {resource_id, sha256}}` in `.agenthub-skills.json`; only `create` and `update` change the
 manifest. `--prune` deletes only directories recorded in the manifest that the source no longer
 lists — unrecorded directories are never removed automatically. Directories are `0755` and files
@@ -297,14 +305,17 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-`make verify` runs `bash -n` plus `tests/acceptance.sh` (88 checks), a self-contained suite with a
+`make verify` runs `bash -n` plus `tests/acceptance.sh` (112 checks), a self-contained suite with a
 local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
 (four records, unique names, strictly parsed front matter with `name` matching the slug and
-`description` matching the payload, 8–10 numbered steps, under 200 characters per step,
-under 256 KiB), the pull front-matter validation matrix, the URL guard on all five subcommands, trailing-slash normalisation, restricted
+`description` matching the payload, the canonical 7-row capability-to-tool mapping table, README
+example parity, 8–10 numbered steps, under 200 characters per step, under 256 KiB), the pull
+front-matter validation matrix, the URL/namespace guards, trailing-slash normalisation, restricted
 visibility (API key cannot see restricted records; owner session can pull/bind them), the
-empty-listing guard, login-failure fallback for `register`/`sync`, and the pull branches for create,
-idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded directories and 404 manuals.
+empty-listing guard (curation, stale `last_sync_count`, 403 without `sources:manage`), duplicate
+version resolution and skill-count summaries, login-failure fallback for `register`/`sync`, and the
+pull branches for create, idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded
+directories and 404 manuals.
 CI runs the same command:
 
 ```bash

@@ -66,7 +66,8 @@ install → register → sync → pull → bind-skills
 
 四份手册都是**只读**的：允许调用的工具固定为 `search_terms`、`graph_retrieve`、
 `read_knowledge`、`query`、`neighbors`、`path`、`check_answerable` 七项。这七项对四份手册共同
-适用，与各手册的“允许工具”表以及 `registry/skills.json` 的 `tools` 数组逐项对齐。
+适用，与各手册的“允许工具”表、「能力与工具映射（允许工具全集）」表（按需选用，不代表每份手册
+都会调用全部能力）以及 `registry/skills.json` 的 `tools` 数组逐项对齐。
 `check_answerable` 是通用图工具，并非知识问答专用。它们不派单、不改配置、不重启或扩缩容、不写
 知识或图谱、不跑计算、不重建索引。
 
@@ -124,10 +125,11 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 `AGENT_SKILLS_DIR` 已弃用：`AGENT_RSI_SKILLS_DIR` 未设置时脚本会兼容读取并告警，两者都设置时告警并忽略旧名，
 不会静默回落到默认目录。告警在参数解析之后才打印，`--help` 不受影响。
 
-全部五个子命令都会在执行前校验 `registry/skills.json` 每条 `url` 均以
+`install` / `register` / `sync` 会在执行前校验 `registry/skills.json` 每条 `url` 均以
 `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 开头（dry-run 同样拦截）；`AGENTHUB_FILES_DIR`
-末尾多余的斜杠会先被规范化。覆盖文件根目录或命名空间而未同步改载荷时会立即报错，而不是留下
-pull 阶段返回 404 的手册，或注册出命名空间与落点脱节的源。
+末尾多余的斜杠会先被规范化。`pull` / `bind-skills` 不依赖这个仅 install 使用的目录，只校验载荷
+URL 的 namespace 段与当前 `$NAMESPACE` 一致。覆盖文件根目录或命名空间而未同步改载荷时会立即
+报错，而不是留下 pull 阶段返回 404 的手册，或查询到命名空间脱节的源。
 
 ## 📄 手册格式
 
@@ -144,7 +146,7 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 | 项 | 内容 |
 | --- | --- |
 | 技能名 | <slug> |
-| 版本 | 1.2.0 |
+| 版本 | 1.3.0 |
 | 需求编号 | F4-0x |
 
 1. …
@@ -176,7 +178,7 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 {
   "name": "fault-scoping",
   "description": "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "repository": "https://github.com/ariacompute/agentskill",
   "url": "file:///var/lib/agenthub/files/agentskill/skills/fault-scoping",
   "tags": ["skill", "research", "fault-scoping", "F4-02"],
@@ -205,8 +207,9 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 
 ## 🛡 拉取规则
 
-`pull` 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），逐条取回手册，再决定本地副本
-怎么处理：
+`pull` 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），对同名技能只保留**语义化版本
+最高**的一条（agenthub 去重键是 `(namespace, name, version)`，版本递增会留下旧记录），点名日志
+记录被忽略的旧版本，再逐条取回手册并决定本地副本怎么处理：
 
 | 本地状态 | 动作 |
 | --- | --- |
@@ -216,15 +219,17 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 | 本地 sha256 等于 manifest 记录、上游已变 | `update` |
 | 本地 sha256 与 manifest 不一致 | `skip-drift`；`--force` 才覆盖 |
 
-若已批准列表为空，`pull` 还会检查注册源：当其 `last_sync_count` 大于 0 时直接以非零退出并报错，
-而不是打印“nothing to pull”后返回 0——这通常说明当前身份看不到已同步记录（例如用了
-`IsOwner=false` 的 API key 而不是 owner 会话），或记录都未批准。若该源查询本身被拒绝，
-`pull` 会先打印告警再返回。
+若已批准列表为空，`pull` 先复查不带 status 的可见记录：有可见但未批准的记录（策展状态）时告警
+并正常返回；owner 会话可见全部记录，因此仍为空说明记录已被策展删除/下线、`last_sync_count`
+已陈旧，同样告警而不报错。仅非 owner 身份（`IsOwner=false` 的 API key）才检查注册源的
+`last_sync_count`：大于 0 时非零退出，而不是打印“nothing to pull”后返回 0；源查询被 403 拒绝时
+打印可操作告警提示改用 owner 会话，不再额外要求超出 `resources:read` 的 `sources:manage`。
 
-写盘前，`pull` 会校验：安全 slug、front matter 存在时严格解析并校验 `name` 等于技能名且
-`description` 非空（记录版本 ≥ 1.2.0 强制要求 front matter，旧版本仅告警并接受）、正文首行以
-`# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256` 一致、`bytes` 给出时也一致；全部已批准
-手册都校验失败时以非零退出。目标目录的 `.agenthub-skills.json` 记录
+写盘前，`pull` 会校验：安全 slug、front matter 存在时严格解析且**恰好**含 `name` 与
+`description` 两个键（`name` 等于技能名、`description` 非空；记录版本 ≥ 1.2.0 强制要求 front
+matter，旧版本仅告警并接受）、正文首行以 `# ` 开头、UTF-8 正文不超过 256 KiB、响应 `sha256`
+一致、`bytes` 给出时也一致；全部已批准手册都校验失败时以非零退出。`pulled N skill(s)` 的 N 是
+按技能目录去重后的技能数，不是目录里的记录数。目标目录的 `.agenthub-skills.json` 记录
 `{name: {resource_id, sha256}}`，只有 `create` 与 `update` 会改动它。`--prune` 只删除 manifest
 里记录、且源已不再列出的目录——未记录的目录永不自动删除。目录权限 `0755`，文件 `0644`。
 
@@ -274,11 +279,12 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 
 ## 🧪 验证
 
-`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（88 项，内置本地 agenthub 替身的自包含
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（112 项，内置本地 agenthub 替身的自包含
 验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
-单步不足 200 字、正文不超过 256 KiB、front matter 严格解析且 `name` 等于 slug、`description` 与载荷一致）、
-pull 的 front matter 校验矩阵、五个子命令的 URL 守卫、尾斜杠规范化、
-restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、空列表守卫、
+单步不足 200 字、正文不超过 256 KiB、front matter 严格解析且 `name` 等于 slug、`description` 与
+载荷一致、7 行能力→工具映射表与 README 示例对齐）、pull 的 front matter 校验矩阵、URL/namespace
+守卫、尾斜杠规范化、restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、
+空列表守卫（策展删除/未批准/403 无 `sources:manage`）、重复版本记录按最高版本解析与按技能计数、
 `register`/`sync` 登录失败回落，以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
 未记录目录与 404 分支；CI 跑同一条命令：
 

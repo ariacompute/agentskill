@@ -26,8 +26,8 @@ install → register → sync → pull → bind-skills
 | `report-draft` | F4-01 | 按故障报告与巡检报告两类章节，基于已入库时间线与证据起草待复核报告 |
 | `knowledge-qa` | F4-04 | 先判知识库可答性，可答时给出带 `concept_id@version#content_hash` 引用的答案 |
 
-每份手册都是一个 `SKILL.md`：以 YAML front matter 起始（`name: <slug>` 与
-`description: ...`，其中 `description` 与注册载荷条目逐字一致），正文首行
+每份手册都是一个 `SKILL.md`：以 YAML front matter 起始（**恰好**含 `name: <slug>` 与
+`description: ...` 两个键，其中 `description` 与注册载荷条目逐字一致），正文首行
 `# 中文标题（slug）`，正文只有一个 8–10 步的编号步骤列表（每步不足 200 字），其余信息用表格；
 输出契约另附一个 fenced `json` 示例块，步骤解析会整段忽略。这些格式被不同消费方读取——
 agenthub 取 front matter 之后首个 `# ` 行当标题、`数字.` 行当步骤；dsh 用 front matter 的
@@ -65,9 +65,10 @@ dry-run 仍可能发只读 GET（`register` / `sync` 查源、`bind-skills` 读�
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | 安装、容器拉取与主机拉取的目录 |
 | `AGENT_SKILLS_DIR`（已弃用） | `AGENT_RSI_SKILLS_DIR` 的旧别名：新变量未设置时兼容读取并告警；两者都设置时告警并忽略旧名；告警在参数解析后打印，`--help` 保持干净 |
 
-全部五个子命令都会拒绝 `url` 前缀与
+`install` / `register` / `sync` 会拒绝 `url` 前缀与
 `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/` 不符的载荷，dry-run 同样拦截；
-`AGENTHUB_FILES_DIR` 末尾多余的斜杠先规范化。
+`AGENTHUB_FILES_DIR` 末尾多余的斜杠先规范化。`pull` / `bind-skills` 不依赖这个仅 install
+使用的目录，只校验载荷 URL 的 namespace 段与当前 `$NAMESPACE` 一致。
 
 凭据只从环境读取。同时设置 `AGENTHUB_EMAIL` 与 `AGENTHUB_PASSWORD` 时优先登录换取 owner 会话
 （即使也设置了 `AGENTHUB_API_KEY`），会话 cookie 写在临时文件里，退出（含失败）即删除；因为
@@ -83,14 +84,20 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 
 ## 五、pull 行为
 
-- 只读取命名空间内已批准的 `kind=skill` 记录，每页 100 条。
-- 已批准列表为空时，脚本还会查询注册源；若其 `last_sync_count` 大于 0，直接报错并以非零退出，
-  而不是打印“nothing to pull”返回 0（凭据不对、记录为 restricted 或均未批准）。源查询被拒绝时
-  先打印告警再返回。
+- 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），对同名技能只保留**语义化版本最高**
+  的一条（agenthub 去重键含 version，升级后旧记录仍留在目录中）；被取代的旧记录点名写日志并跳过，
+  `pulled N skill(s)` 的 N 为技能数而非记录数。`bind-skills` 同样按最高版本解析，并替换指向旧
+  版本记录的绑定。
+- 已批准列表为空时，先复查不带 status 的可见记录：有可见但未批准的记录（策展）时告警并返回；
+  owner 会话可见全部记录，因此仍为空表示记录已被策展删除/下线、`last_sync_count` 已陈旧，同样
+  告警而不报错。仅非 owner 身份（API key）检查注册源 `last_sync_count`：大于 0 时非零退出；
+  源查询被 403 拒绝时打印可操作告警提示改用 owner 会话，不再额外要求超出 `resources:read` 的
+  `sources:manage`。
 - 逐条 `GET /api/resources/{id}/manual`；非 200 一律跳过并打印 HTTP 状态。404 表示该记录没有
   可读手册，或镜像尚未包含该路由。
-- 写盘前校验：名称是安全 slug、存在 front matter 时校验 `name` 等于技能名且 `description`
-  非空（记录版本 ≥ 1.2.0 强制要求 front matter，低版本仅告警并接受）、正文首行以 `# ` 开头、
+- 写盘前校验：名称是安全 slug、存在 front matter 时**恰好**含 `name` 与 `description` 两个键
+  （`name` 等于技能名、`description` 非空；记录版本 ≥ 1.2.0 强制要求 front matter，低版本仅告警
+  并接受）、正文首行以 `# ` 开头、
   UTF-8 正文不超过 256 KiB、`sha256` 与响应一致、`bytes` 给出时也必须一致。全部已批准手册
   都校验失败时 `pull` 以非零退出，并给出手册/脚本版本不一致的排查提示。
 - 在目标目录的 `.agenthub-skills.json` 记录 `{name: {resource_id, sha256}}`；只有 `create` 与
@@ -136,6 +143,11 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
   结束。请先升级 `scripts/agenthub-skill-source.sh` 到 v1.2.0+，再执行 `install --apply`、
   `register --apply`、`sync --apply`。v1.2.0+ 脚本仍接受无 front matter 的旧手册（记录版本低于
   1.2.0 时告警）。详见第十三节。
+- **front matter 必须恰好两个键**（`v1.3.0`）：运行时现拒绝 `version:` 等额外键，与静态守卫及
+  AC-3 一致。
+- **版本递增会在 agenthub 目录留下旧记录**（`v1.3.0`）：`pull` 与 `bind-skills` 现始终按最高
+  语义化版本解析，但 agenthub 无 registry 清理接口；若需保持目录整洁，仍需策展人手工下线被取代
+  的旧记录。详见第十四节。
 
 ## 九、前置与兼容性
 
@@ -147,8 +159,9 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 
 ## 十、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（88 项，内置带身份语义的本地
-agenthub 替身，覆盖五个子命令的 URL 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（112 项，内置带身份语义的本地
+agenthub 替身，覆盖离线守卫（7 行能力→工具映射表、README 与载荷一致、措辞）、URL/namespace
+守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
 过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫、
 `register`/`sync` 登录失败回落、pull 的 front matter 校验矩阵（`name` 不符、缺 `description`、
 未加引号 YAML 分隔符、未闭合、旧格式版本门与全部失败非零退出），以及漂移、`--force`、
@@ -209,3 +222,26 @@ v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front 
   未拉下来时以非零退出。
 - 验收套件新增 `front matter description == 载荷 description` 断言，并覆盖畸形 front matter、
   `name` 不符、缺 `description` 与旧格式等分支。
+
+## 十四、v1.3.0 — 按版本解析与守卫对齐（2026-12-23）
+
+修复完整度评估 v9 的 G1 – G3 与残留 D1 – D3、R1 – R3。四份手册措辞调整，手册与载荷版本由
+`1.2.0` 升为 `1.3.0`；`task.md` 刷新字节数与 sha256 基线。
+
+- **G1（P2）**：agenthub 去重键为 `(namespace, name, version)`，v1.2.0 强制升级后每个技能留下
+  两条已批准记录，且按随机 ID 排序。`pull` 与 `bind-skills` 现按语义化版本最高者解析，点名日志
+  `ignore superseded record <name> v<旧> (id …); using v<新> (id …)`，`bind-skills` 还会替换指向
+  旧版本记录的绑定。**迁移说明**：agenthub 无 registry 清理接口，被取代的旧记录仍留在目录中；
+  若需保持目录整洁，仍须由策展人手工下线。
+- **G2（P3）**：运行时 front matter 校验现与静态守卫及 AC-3 一致，恰好要求 `name` 与
+  `description` 两个键，额外键 fail-closed 并给出可区分诊断。
+- **G3（P3）**：`pull` 先按技能去重再生成计划，`pulled N skill(s)` 的 N 为技能数而非记录数；
+  存在重复记录时另打印 `resolved N skill(s) from M approved record(s)`。
+- **D1 / D2 / D3**：验收与离线守卫新增 7 行能力→工具映射表的精确断言，把两份 README 示例 JSON
+  与 `tests/acceptance.sh` 的手动用例夹具绑定到 `registry/skills.json` 这一唯一来源，并固定映射表
+  措辞（`允许工具全集`、`按需选用`），避免「列出七项能力」被误读为「每份手册必须调用全部能力」。
+- **R1（P3）**：`pull` / `bind-skills` 不再依赖仅 install 使用的 `AGENTHUB_FILES_DIR`，只校验载荷
+  URL 的 namespace 段与当前 `$NAMESPACE` 一致。
+- **R2 / R3（P3）**：已批准列表为空时先查不带 status 的可见记录；策展未批准与 owner 会话下记录
+  已删除/下线的情况均告警返回，不再因陈旧的 `last_sync_count` 误报。仅非 owner 身份检查
+  `last_sync_count`，403 时打印可操作告警而非额外要求 `sources:manage`。

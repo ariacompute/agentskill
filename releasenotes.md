@@ -29,7 +29,7 @@ The repository contains no server, agent runtime, model call or database code.
 | `report-draft` | F4-01 | Drafts incident and inspection reports from the stored timeline and evidence, marking every field that needs review |
 | `knowledge-qa` | F4-04 | Checks answerability first, then answers with `concept_id@version#content_hash` citations |
 
-Every manual is a single `SKILL.md` that starts with YAML front matter (`name: <slug>` and
+Every manual is a single `SKILL.md` that starts with YAML front matter (exactly `name: <slug>` and
 `description: ...`, where `description` matches the payload entry verbatim), followed by a
 `# 中文标题（slug）` first body line, one numbered step list of 8–10 steps under 200
 characters each, and tables for metadata, confidence and safety rules, plus one fenced `json`
@@ -75,9 +75,11 @@ downloads and validates each manual. Nothing is written without `--apply`.
 | `AGENTHUB_FILES_DIR` / `AGENT_RSI_SKILLS_DIR` / `AGENTSKILL_SKILLS_DIR` | install, container-pull and host-pull directories |
 | `AGENT_SKILLS_DIR` (deprecated) | old alias of `AGENT_RSI_SKILLS_DIR`; honoured with a warning when the new variable is unset, warned and ignored when both are set; the warning is printed after argument parsing so `--help` stays clean |
 
-All five subcommands reject a payload whose `url` prefix does not match
+`install` / `register` / `sync` reject a payload whose `url` prefix does not match
 `file://$AGENTHUB_FILES_DIR/$NAMESPACE/skills/`, including in dry runs; a trailing
-slash on `AGENTHUB_FILES_DIR` is normalised first.
+slash on `AGENTHUB_FILES_DIR` is normalised first. `pull` / `bind-skills` do not
+depend on that install-only directory and only check that the payload URL's
+namespace segment matches `$NAMESPACE`.
 
 Credentials come only from the environment. When `AGENTHUB_EMAIL` and
 `AGENTHUB_PASSWORD` are both set they are exchanged for an owner session cookie
@@ -96,20 +98,29 @@ fail rather than hiding a visibility error.
 
 ## 5. Pull behaviour
 
-- Reads approved `kind=skill` records in the namespace, 100 per page.
-- If the approved listing is empty, looks up the registry source; when its
-  `last_sync_count` is greater than zero it exits non-zero with an error instead
-  of reporting "nothing to pull" (wrong credentials, restricted records or no
-  approvals). A refused source lookup prints a warning before returning.
+- Reads approved `kind=skill` records in the namespace, 100 per page, and resolves
+  each name to its **highest semantic version** (agenthub's dedup key includes
+  version, so upgrades leave old records in the catalogue). Superseded records
+  are named in the log and skipped; `pulled N skill(s)` counts distinct skills,
+  not records. `bind-skills` applies the same resolution and replaces bindings
+  pointing at superseded ids.
+- If the approved listing is empty, first checks the unfiltered `kind=skill`
+  listing: visible but unapproved records (curation) produce a warning. An owner
+  session sees every record, so an empty listing means curated/deleted records
+  and a stale `last_sync_count` — also a warning. Only a non-owner identity
+  (API key) inspects `last_sync_count`: greater than zero exits non-zero; a 403
+  source lookup prints an actionable warning about using an owner session
+  instead of requiring `sources:manage` beyond `resources:read`.
 - Fetches each manual through `GET /api/resources/{id}/manual`; any non-200
   answer skips that skill and prints the HTTP status. A 404 means the record has
   no readable manual, or the image predates the route.
-- Validates before writing: safe slug, YAML front matter when present (`name` equals the
-  skill slug and `description` is non-empty; required for record version ≥ 1.2.0, warned
-  and accepted for older versions), first body line starts with `# `, UTF-8 body at most
-  256 KiB, `sha256` matches the response, and `bytes` matches when supplied. When every
-  approved manual fails validation, `pull` exits non-zero with a diagnostic that mentions
-  the manual/script version mismatch.
+- Validates before writing: safe slug, YAML front matter when present (**exactly**
+  `name` and `description`, `name` equals the skill slug and `description` is
+  non-empty; required for record version ≥ 1.2.0, warned and accepted for older
+  versions), first body line starts with `# `, UTF-8 body at most 256 KiB,
+  `sha256` matches the response, and `bytes` matches when supplied. When every
+  approved manual fails validation, `pull` exits non-zero with a diagnostic that
+  mentions the manual/script version mismatch.
 - Records `{name: {resource_id, sha256}}` in `.agenthub-skills.json`. Only
   `create` and `update` change the manifest. A missing or legacy manifest makes
   every existing directory `skip-unrecorded` even when its bytes match upstream;
@@ -167,6 +178,12 @@ measured digests and open items.
   0. Upgrade `scripts/agenthub-skill-source.sh` to v1.2.0+ before running `install --apply`,
   `register --apply` and `sync --apply`. v1.2.0+ scripts still read older front-matter-less
   manuals (with a warning) as long as the record version is below 1.2.0. See §13.
+- **Front matter must contain exactly two keys** (`v1.3.0`). Runtime validation now
+  rejects extra keys such as `version:`, matching the static guard and AC-3.
+- **Version increments leave old records in the agenthub catalogue** (`v1.3.0`).
+  `pull` and `bind-skills` now always select the highest semantic version, but
+  agenthub has no registry prune endpoint: curators must still retire superseded
+  records manually if catalogue hygiene or quota counts matter. See §14.
 
 ## 9. Prerequisites and compatibility
 
@@ -181,9 +198,10 @@ measured digests and open items.
 
 ## 10. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (88
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (112
 checks), a self-contained identity-aware mock-agenthub suite covering offline
-checks, the URL guard on all five subcommands, trailing-slash normalisation,
+checks (including the canonical mapping table, README/payload parity and wording
+guards), the URL/namespace guards, trailing-slash normalisation,
 deprecation-warning timing, the mock's namespace/status filtering, restricted
 visibility (API key cannot see records; owner session can pull/bind them), the
 empty-listing guard, login-failure fallback for `register`/`sync`, the pull
@@ -265,3 +283,33 @@ change** and therefore a minor version bump:
   from a missing `# ` title, and exits non-zero when no manual was pulled at all.
 - Acceptance suite asserts `front matter description == payload description` and covers
   malformed front matter, wrong `name`, missing `description`, and legacy-format cases.
+
+## 14. v1.3.0 — version-aware resolution, guard alignment (2026-12-23)
+
+Closes G1–G3 and residual D1–D3, R1–R3 from completeness assessment v9. Manual and payload
+versions move from `1.2.0` to `1.3.0` (wording changed in all four manuals); `task.md` refreshes
+the byte counts and sha256 baselines.
+
+- **G1 (P2)**: agenthub deduplicates on `(namespace, name, version)`, so the mandatory v1.2.0
+  upgrade left two approved records per skill, ordered by random-looking ID. `pull` and
+  `bind-skills` now resolve each name to the highest semantic version, log
+  `ignore superseded record <name> v<old> (id …); using v<new> (id …)`, and `bind-skills`
+  replaces stale old-version bindings. **Migration note**: agenthub has no registry prune
+  endpoint, so superseded records remain in the catalogue; curators must retire them manually
+  if catalogue hygiene matters.
+- **G2 (P3)**: runtime front matter validation now enforces exactly `name` and `description`,
+  matching the static guard and AC-3; extra keys fail closed with a distinguishable diagnostic.
+- **G3 (P3)**: `pull` deduplicates by skill before planning, so `pulled N skill(s)` counts
+  skills rather than catalogue records; when duplicates exist it also prints
+  `resolved N skill(s) from M approved record(s)`.
+- **D1 / D2 / D3**: acceptance and offline guards now assert the exact 7-row capability-to-tool
+  mapping table, bind README example JSON and `tests/acceptance.sh` manual case fixtures to
+  `registry/skills.json` as the single source of truth, and pin the mapping-table wording
+  (`允许工具全集`, `按需选用`) so listing all seven capabilities does not imply every skill calls
+  all of them.
+- **R1 (P3)**: `pull` / `bind-skills` no longer depend on install-only `AGENTHUB_FILES_DIR`; they
+  check only that payload URL namespace segments match `$NAMESPACE`.
+- **R2 / R3 (P3)**: an empty approved listing is first checked against the unfiltered visible
+  listing. Curated/unapproved records and owner-session deletions return a warning instead of a
+  stale `last_sync_count` error. Only non-owner identities inspect `last_sync_count`, and a 403
+  prints an actionable warning instead of requiring `sources:manage` beyond `resources:read`.

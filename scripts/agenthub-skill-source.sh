@@ -256,22 +256,88 @@ list_resources() {
     rm -f "$dest.page.json"
 }
 
-# The file:// URLs baked into the payload must point at the directory install
-# actually fills. If they diverge, sync imports dead endpoints and pull silently
-# skips every manual, so fail loudly before copying anything.
+# agenthub deduplicates records on (namespace, name, version), so a version
+# increment leaves both the old and the new record in the catalogue, ordered by
+# random-looking ID. Resolve each name to its highest semantic version instead
+# of letting listing order pick one at random (G1). Prints one line per ignored
+# superseded record; writes the selected name<TAB>id<TAB>version rows to $dest.
+select_latest_records() {
+    local src="$1" dest="$2" log="$3"
+    python3 - "$src" "$dest" >"$log" <<'PY'
+import re, sys
+src, dest = sys.argv[1], sys.argv[2]
+
+def version_key(version):
+    m = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?", str(version or "").strip())
+    if not m:
+        return (-1, 0, 0, 0, "", str(version or ""))
+    nums = tuple(int(p or 0) for p in m.groups()[:3])
+    pre = m.group(4)
+    return nums + (0 if pre else 1, pre or "", "")
+
+rows = []
+with open(src, encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 3 and parts[0] and parts[1]:
+            rows.append((parts[0], parts[1], parts[2]))
+
+best = {}
+for name, rid, version in rows:
+    key = version_key(version)
+    cur = best.get(name)
+    if cur is None or key > cur[0] or (key == cur[0] and rid < cur[1]):
+        best[name] = (key, rid, version)
+
+with open(dest, "w", encoding="utf-8") as fh:
+    for name in sorted(best):
+        _, rid, version = best[name]
+        fh.write("%s\t%s\t%s\n" % (name, rid, version))
+
+ignored = set()
+for name, rid, version in rows:
+    _, br, bv = best[name]
+    if rid != br:
+        ignored.add("ignore superseded record %s v%s (id %s); using v%s (id %s)" % (
+            name, version, rid, bv, br))
+for line in sorted(ignored):
+    print(line)
+PY
+    while IFS= read -r line; do
+        [ -n "$line" ] && note "$line"
+    done <"$log"
+}
+
+# install/register/sync check the full file:// prefix against AGENTHUB_FILES_DIR
+# because they publish endpoints that install will fill. pull/bind-skills never
+# touch that install-only directory: they only query the catalogue by namespace,
+# so they check the payload URL's namespace segment instead (R1).
 check_payload_url_consistency() {
-    local expected="file://${AGENTHUB_FILES_DIR%/}/$NAMESPACE/skills/"
+    local mode="${1:-full}"
     [ -f "$REGISTRY_FILE" ] || die "missing $REGISTRY_FILE"
+    local expected="file://${AGENTHUB_FILES_DIR%/}/$NAMESPACE/skills/"
     local bad
-    bad=$(python3 - "$REGISTRY_FILE" "$expected" <<'PY'
+    bad=$(python3 - "$REGISTRY_FILE" "$expected" "$NAMESPACE" "$mode" <<'PY'
 import json, sys
-path, expected = sys.argv[1], sys.argv[2]
+path, expected, namespace, mode = sys.argv[1:5]
 skills = json.load(open(path, encoding="utf-8")).get("skills") or []
-print(",".join(str(s.get("name", "?")) for s in skills
-               if not str(s.get("url", "")).startswith(expected)))
+bad = []
+for s in skills:
+    url = str(s.get("url", ""))
+    if mode == "namespace":
+        parts = url.rstrip("/").split("/")
+        ns = parts[-3] if len(parts) >= 4 and parts[-2] == "skills" else ""
+        if not url.startswith("file://") or ns != namespace or parts[-1] != str(s.get("name", "")):
+            bad.append(str(s.get("name", "?")))
+    elif not url.startswith(expected):
+        bad.append(str(s.get("name", "?")))
+print(",".join(bad))
 PY
 ) || die "cannot parse $REGISTRY_FILE"
     if [ -n "$bad" ]; then
+        if [ "$mode" = "namespace" ]; then
+            die "registry/skills.json url(s) for [$bad] do not target namespace '$NAMESPACE'; align --namespace/AGENTHUB_SKILL_NAMESPACE with the payload or update the payload urls"
+        fi
         die "registry/skills.json url(s) for [$bad] do not start with '$expected'; the payload endpoints point at a different directory from the one install populates, so /manual would 404. Align AGENTHUB_FILES_DIR / --namespace with the payload, or update the payload urls."
     fi
 }
@@ -395,14 +461,25 @@ skill_file_sha() {
     fi
 }
 
-# An empty approved listing is only legitimate when the source has never
-# synced anything. If last_sync_count > 0, the current identity cannot see the
-# records (an API key resolves with IsOwner=false, records are restricted) or
-# none are approved; returning 0 with "nothing to pull" would hide that mistake.
+# An empty approved listing has three distinct causes: (a) visible records exist
+# but none are approved (curation), (b) an owner session sees no records at all
+# (they were curated/deleted, so last_sync_count is stale), or (c) a non-owner
+# identity cannot see restricted records. Only (c) needs the registry source's
+# last_sync_count; checking it unconditionally required sources:manage (beyond
+# pull's documented resources:read) and false-alarmed after curation (R2/R3).
 check_empty_listing() {
+    local all_listing="$1"
+    if [ -s "$all_listing" ]; then
+        note "warning: no approved skill records in namespace $NAMESPACE; visible skill record(s) are not approved (or were curated)"
+        return 0
+    fi
+    if [ -n "$COOKIE_JAR" ] && [ -z "$AUTH_HEADER" ]; then
+        note "warning: owner session sees no skill records in namespace $NAMESPACE; previously synced records may have been curated/deleted (last_sync_count is not reset on deletion)"
+        return 0
+    fi
     api_call GET "/api/registry-sources?namespace=$NAMESPACE"
     if [ "$last_status" != "200" ]; then
-        printf 'warning: cannot inspect registry source %s/%s to verify an empty listing: HTTP %s\n' \
+        printf 'warning: cannot inspect registry source %s/%s to verify an empty listing (HTTP %s); a resources:read-only identity cannot see restricted records, so if synced skills are expected run pull with AGENTHUB_EMAIL/AGENTHUB_PASSWORD for an owner session\n' \
             "$NAMESPACE" "$SOURCE_NAME" "$last_status" >&2
         return 0
     fi
@@ -425,17 +502,27 @@ for s in body.get("sources") or []:
 }
 
 cmd_pull() {
-    check_payload_url_consistency
+    check_payload_url_consistency namespace
     ensure_auth
     TMP_DIR="$(mktemp -d)"
-    local listing="$TMP_DIR/upstream.tsv" plan="$TMP_DIR/plan.tsv"
+    local listing="$TMP_DIR/upstream.tsv" selected="$TMP_DIR/selected.tsv" plan="$TMP_DIR/plan.tsv"
     mkdir -p "$TMP_DIR/downloads" "$TMP_DIR/out"
 
     list_resources "$listing" "kind=skill&namespace=$NAMESPACE&status=approved"
     if [ ! -s "$listing" ]; then
-        check_empty_listing
+        local all_listing="$TMP_DIR/all.tsv"
+        list_resources "$all_listing" "kind=skill&namespace=$NAMESPACE"
+        check_empty_listing "$all_listing"
         note "no approved skill records in namespace $NAMESPACE; nothing to pull"
         return 0
+    fi
+
+    select_latest_records "$listing" "$selected" "$TMP_DIR/ignored.log"
+    local records skills
+    records=$(wc -l <"$listing" | tr -d ' ')
+    skills=$(wc -l <"$selected" | tr -d ' ')
+    if [ "$records" -gt "$skills" ]; then
+        note "resolved $skills skill(s) from $records approved record(s); older versions were skipped"
     fi
 
     local manifest="$TMP_DIR/manifest.json"
@@ -504,6 +591,12 @@ def version_at_least(record_version, minimum):
 
 fields, visible = parse_front_matter(content)
 if fields is not None:
+    missing = {"name", "description"} - set(fields)
+    extra = set(fields) - {"name", "description"}
+    if missing:
+        raise SystemExit("manual front matter is malformed (expected name/description) - missing %s" % ", ".join(sorted(missing)))
+    if extra:
+        raise SystemExit("manual front matter is malformed (unexpected key(s): %s; expected exactly name/description)" % ", ".join(sorted(extra)))
     if fields.get("name") != name:
         raise SystemExit("manual front matter name %r does not match %r" % (fields.get("name"), name))
     if not fields.get("description"):
@@ -562,7 +655,7 @@ PY
             fi
         fi
         printf '%s\t%s\t%s\t%s\n' "$name" "$id" "$sha" "$action" >>"$plan"
-    done <"$listing"
+    done <"$selected"
 
     if [ ! -s "$plan" ]; then
         note "nothing pulled: all $checked approved manual(s) failed validation; if the manuals start with YAML front matter, upgrade this script to v1.2.0+ (manuals and script must be upgraded together)"
@@ -693,11 +786,12 @@ PY
 }
 
 cmd_bind() {
-    check_payload_url_consistency
+    check_payload_url_consistency namespace
     ensure_auth
     TMP_DIR="$(mktemp -d)"
-    local skills="$TMP_DIR/skills.tsv"
+    local skills="$TMP_DIR/skills.tsv" selected="$TMP_DIR/selected.tsv"
     list_resources "$skills" "kind=skill&namespace=$NAMESPACE&status=approved"
+    select_latest_records "$skills" "$selected" "$TMP_DIR/ignored.log"
 
     local agents="$TMP_DIR/agents.tsv" agent_id=""
     list_resources "$agents" "kind=agent"
@@ -713,23 +807,29 @@ cmd_bind() {
     printf '%s' "$last_body" >"$TMP_DIR/agent.json"
 
     local payload="$TMP_DIR/agent.bound.json"
-    python3 - "$skills" "$TMP_DIR/agent.json" "$REGISTRY_FILE" "$payload" <<'PY'
+    python3 - "$skills" "$selected" "$TMP_DIR/agent.json" "$REGISTRY_FILE" "$payload" <<'PY'
 import json, sys
-skills_path, agent_path, registry_path, out_path = sys.argv[1:5]
+skills_path, selected_path, agent_path, registry_path, out_path = sys.argv[1:6]
 wanted = [s["name"] for s in json.load(open(registry_path, encoding="utf-8"))["skills"]]
 by_name = {}
-with open(skills_path, encoding="utf-8") as fh:
+with open(selected_path, encoding="utf-8") as fh:
     for line in fh:
         parts = line.rstrip("\n").split("\t")
         if len(parts) >= 2:
             by_name[parts[0]] = parts[1]
+superseded = set()
+with open(skills_path, encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 2 and parts[0] in by_name and parts[1] != by_name[parts[0]]:
+            superseded.add(parts[1])
 missing = [name for name in wanted if name not in by_name]
 if missing:
     raise SystemExit("skills not synced yet: " + ", ".join(missing))
 agent = json.load(open(agent_path, encoding="utf-8"))
 cfg = agent.get("kind_config") or {}
 agent_cfg = cfg.get("agent") or {}
-bound = list(agent_cfg.get("skills") or [])
+bound = [rid for rid in (agent_cfg.get("skills") or []) if rid not in superseded]
 for name in wanted:
     rid = by_name[name]
     if rid not in bound:

@@ -56,17 +56,21 @@ json.dump(state, open(path, "w", encoding="utf-8"))
 PY
 }
 set_manual_case() {
-    python3 - "$TMP/state.json" "$ROOT/skills/fault-scoping/SKILL.md" "$1" <<'PY'
+    python3 - "$TMP/state.json" "$ROOT/skills/fault-scoping/SKILL.md" "$ROOT/registry/skills.json" "$1" <<'PY'
 import json, sys
-state_path, manual_path, case = sys.argv[1:4]
+state_path, manual_path, registry_path, case = sys.argv[1:5]
 text = open(manual_path, encoding="utf-8").read()
 body = text.split("\n---", 1)[1].lstrip("\n")
 name = "fault-scoping"
-desc = "运维故障定界：基于已入库告警、资产档案、指标与日志，结合 AgentMem 只读图谱与知识，输出四要素结论。"
+# D2: derive the description from the payload instead of keeping a third copy.
+reg = json.load(open(registry_path, encoding="utf-8"))["skills"]
+desc = next(s["description"] for s in reg if s["name"] == name)
 if case == "wrong-name":
     content = "---\nname: totally-wrong-name\ndescription: " + desc + "\n---\n\n" + body
 elif case == "missing-description":
     content = "---\nname: " + name + "\n---\n\n" + body
+elif case == "extra-key":
+    content = "---\nname: " + name + "\ndescription: " + desc + "\nversion: 1.3.0\n---\n\n" + body
 elif case == "bad-yaml":
     content = "---\nname: " + name + "\ndescription: 定界: 输出结论\n---\n\n" + body
 elif case == "unclosed":
@@ -173,10 +177,35 @@ for s in reg["skills"]:
     assert "链路追踪" not in text, s["name"]
     assert "completeness=unknown" not in text, s["name"]
     assert "不含步骤数" in text, s["name"]
-    assert "| 能力 | 工具名（无前缀标准名） |" in text, s["name"]
+    # D1: the capability-to-tool mapping table is a canonical 7-row set, not
+    # just a header string; bind its tool column to the payload whitelist.
+    header = "| 能力 | 工具名（无前缀标准名） |"
+    assert header in text, s["name"]
+    idx = lines.index(header)
+    assert lines[idx + 1] == "| --- | --- |", s["name"]
+    mapping = []
+    for row in lines[idx + 2:]:
+        if not row.startswith("| "):
+            break
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        assert len(cells) == 2, (s["name"], row)
+        mapping.append((cells[0], cells[1].strip("`")))
+    assert len(mapping) == 7, (s["name"], mapping)
+    assert len({cap for cap, _ in mapping}) == 7, s["name"]
+    assert [tool for _, tool in mapping] == expected, s["name"]
+    # D3: the shared table is the allowed-tool whitelist, used on demand.
+    assert "允许工具全集" in text and "按需选用" in text, s["name"]
     assert all(not any(f"`{t}`" in line for t in expected) for line in steps), s["name"]
+# D2: registry/skills.json is the single source of truth for description and
+# tools; bind the README example copies to it as well.
+for readme in ("README.md", "README_cn.md"):
+    doc = (root / readme).read_text(encoding="utf-8")
+    example = json.loads(re.search(r"```json\n(.*?)\n```", doc, re.S).group(1))
+    entry = next(s for s in reg["skills"] if s["name"] == "fault-scoping")
+    for key in ("name", "description", "version", "tools"):
+        assert example[key] == entry[key], (readme, key)
 PY
-then ok "AC-2..AC-4 registry + manual format + tool whitelist order"; else bad "AC-2..AC-4 registry + manual format + tool whitelist order"; fi
+then ok "AC-2..AC-4 registry + manual format + tool whitelist order + D1/D2/D3 guards"; else bad "AC-2..AC-4 registry + manual format + tool whitelist order + D1/D2/D3 guards"; fi
 
 # --- finding 4 / 3 and N1 / N6: guards, deprecation, clean help -------------
 if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" install >"$TMP/guard" 2>&1; then
@@ -195,14 +224,14 @@ else
     expect_contains "$TMP/guard-sync" "do not start with" "N1 sync URL prefix mismatch rejected"
 fi
 if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" pull --via host >"$TMP/guard-pull" 2>&1; then
-    bad "URL guard covers pull"
+    bad "namespace guard covers pull (R1)"
 else
-    expect_contains "$TMP/guard-pull" "do not start with" "URL guard covers pull"
+    expect_contains "$TMP/guard-pull" "do not target namespace 'other'" "namespace guard covers pull (R1)"
 fi
 if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" bind-skills >"$TMP/guard-bind" 2>&1; then
-    bad "URL guard covers bind-skills"
+    bad "namespace guard covers bind-skills (R1)"
 else
-    expect_contains "$TMP/guard-bind" "do not start with" "URL guard covers bind-skills"
+    expect_contains "$TMP/guard-bind" "do not target namespace 'other'" "namespace guard covers bind-skills (R1)"
 fi
 expect_absent "$TMP/guard" "install would populate different directory" "guard message does not blame only install"
 if AGENTHUB_FILES_DIR=/var/lib/agenthub/files/// "$SCRIPT" install >"$TMP/trailing-slash" 2>&1; then
@@ -229,7 +258,7 @@ fi
 # --- local mock of the agenthub control plane ------------------------------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 HUB="http://127.0.0.1:$PORT"
-printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[],"restricted":false,"login_fail":false}' >"$TMP/state.json"
+printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[],"extra_records":[],"statuses":{},"deny_sources":false,"restricted":false,"login_fail":false}' >"$TMP/state.json"
 cat >"$TMP/mock.py" <<'PY'
 import hashlib, http.server, json, os, sys, urllib.parse
 root, state_path, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -239,6 +268,13 @@ def state():
 
 def save(value):
     json.dump(value, open(state_path, "w", encoding="utf-8"))
+
+def strip_front_matter(text):
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            return text[end + 4:].lstrip("\n")
+    return text
 
 def skill_rows():
     st = state()
@@ -250,10 +286,23 @@ def skill_rows():
             continue
         raw = open(path, "rb").read()
         rows.append({"name": name, "id": "skill-" + name,
-                     "version": state().get("record_version", "1.0.0"),
+                     "version": st.get("record_version", "1.0.0"),
                      "content": raw.decode("utf-8"), "bytes": len(raw),
                      "sha256": hashlib.sha256(raw).hexdigest()})
-    return rows
+    # Real agenthub deduplicates on (namespace, name, version), so a version
+    # upgrade leaves old records in the catalogue, sorted by random-looking ID.
+    for extra in st.get("extra_records", []):
+        name = extra["name"]
+        if name in removed:
+            continue
+        raw = open(os.path.join(root, "skills", name, "SKILL.md"), "rb").read()
+        content = strip_front_matter(raw.decode("utf-8")) if extra.get("legacy") else raw.decode("utf-8")
+        body = content.encode("utf-8")
+        rows.append({"name": name, "id": extra["id"],
+                     "version": extra.get("version", "1.1.1"),
+                     "content": content, "bytes": len(body),
+                     "sha256": hashlib.sha256(body).hexdigest()})
+    return sorted(rows, key=lambda r: r["id"])
 
 def manual_title(content):
     text = content
@@ -292,8 +341,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # non-approved status must never leak records to pull/bind.
                 if namespace and namespace != "agentskill":
                     rows = []
-                if status and status != "approved":
-                    rows = []
+                if status:
+                    statuses = st.get("statuses", {})
+                    rows = [r for r in rows if statuses.get(r["name"], "approved") == status]
                 # Restricted identity: newly synced records are visible only
                 # to an owner session cookie, never to a bare API key.
                 cookie = self.headers.get("Cookie") or ""
@@ -329,6 +379,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json(200, body)
             return
         if path == "/api/registry-sources":
+            if st.get("deny_sources"):
+                self.send_json(403, {"error": "sources:manage required"})
+                return
             self.send_json(200, {"sources": st.get("sources", [])})
             return
         self.send_json(404, {"error": "not found"})
@@ -424,6 +477,20 @@ if curl -sf "$HUB/api/resources/skill-knowledge-qa/manual" \
     ok "N4 mock manual title strips markdown prefix"
 else
     bad "N4 mock manual title strips markdown prefix"
+fi
+
+# --- R1: pull/bind must not depend on the install-only AGENTHUB_FILES_DIR ---
+if AGENTHUB_FILES_DIR=/tmp/other run_hub pull --via host >"$TMP/r1-pull" 2>&1; then
+    expect_contains "$TMP/r1-pull" "would write 4 skill(s)" "R1 pull ignores AGENTHUB_FILES_DIR"
+    expect_absent "$TMP/r1-pull" "do not start with" "R1 pull has no install-dir guard"
+else
+    bad "R1 pull ignores AGENTHUB_FILES_DIR"
+fi
+if AGENTHUB_FILES_DIR=/tmp/other run_hub bind-skills >"$TMP/r1-bind" 2>&1; then
+    expect_contains "$TMP/r1-bind" "[dry-run] payload printed above" "R1 bind-skills ignores AGENTHUB_FILES_DIR"
+    expect_absent "$TMP/r1-bind" "do not start with" "R1 bind-skills has no install-dir guard"
+else
+    bad "R1 bind-skills ignores AGENTHUB_FILES_DIR"
 fi
 
 # --- AC-6 .. AC-9, AC-11: dry-run and registration -------------------------
@@ -717,6 +784,7 @@ expect_fm_fail() {
 expect_fm_fail wrong-name "manual front matter name 'totally-wrong-name' does not match 'fault-scoping'" "F4 wrong front matter name rejected"
 expect_fm_fail missing-description "manual front matter is malformed (expected name/description)" "F4 missing description rejected"
 expect_fm_fail bad-yaml "unquoted description contains YAML delimiter" "F4 unquoted YAML delimiter rejected"
+expect_fm_fail extra-key "unexpected key(s): version" "G2 extra front matter key rejected"
 expect_fm_fail unclosed "manual front matter is unclosed (missing closing ---)" "F4 unclosed front matter rejected"
 expect_fm_fail dash-title "manual front matter is unclosed" "F4 leading --- horizontal rule rejected"
 
@@ -748,7 +816,90 @@ else
     expect_contains "$TMP/fm-pull.log" "upgrade this script to v1.2.0+" "F4 nothing pulled suggests version mismatch"
 fi
 clear_manual_case
-set_state 'record_version="1.0.0"'
+
+# --- G1/G3: version upgrade leaves duplicate records; resolve highest version
+set_state 'record_version="1.3.0"' \
+    'extra_records=[{"name":"joint-diagnosis","id":"skill-0000000000000000","version":"1.1.1","legacy":true},{"name":"fault-scoping","id":"skill-ffffffffffffffff","version":"1.1.1","legacy":true},{"name":"report-draft","id":"skill-0000000000000001","version":"1.1.1","legacy":true},{"name":"knowledge-qa","id":"skill-fffffffffffffffe","version":"1.1.1","legacy":true}]'
+G1_DEST="$TMP/g1-dest"
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$G1_DEST" \
+    "$SCRIPT" pull --via host --apply >"$TMP/g1-pull" 2>&1; then
+    expect_contains "$TMP/g1-pull" "resolved 4 skill(s) from 8 approved record(s)" "G1 duplicate records resolved by version"
+    expect_contains "$TMP/g1-pull" "ignore superseded record joint-diagnosis v1.1.1 (id skill-0000000000000000); using v1.3.0 (id skill-joint-diagnosis)" "G1 names ignored old record"
+    expect_contains "$TMP/g1-pull" "pulled 4 skill(s) into" "G3 summary counts skills, not records"
+    expect_absent "$TMP/g1-pull" "pulled 8 skill(s)" "G3 does not report 8 skills"
+    for name in fault-scoping joint-diagnosis report-draft knowledge-qa; do
+        if cmp -s "$G1_DEST/$name/SKILL.md" "$ROOT/skills/$name/SKILL.md"; then
+            ok "G1 highest-version manual written for $name"
+        else
+            bad "G1 highest-version manual written for $name"
+        fi
+    done
+    if python3 - "$G1_DEST/.agenthub-skills.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+assert set(m) == {"fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa"}, m
+assert all(m[n]["resource_id"] == "skill-" + n for n in m), m
+PY
+    then ok "G1 manifest points to highest-version record ids"; else bad "G1 manifest points to highest-version record ids"; fi
+else
+    bad "G1 pull with duplicate version records"
+fi
+set_state 'agent_skills=["skill-0000000000000000","skill-ffffffffffffffff"]'
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key "$SCRIPT" bind-skills --apply >"$TMP/g1-bind" 2>&1; then
+    expect_contains "$TMP/g1-bind" "ignore superseded record" "G1 bind ignores old records"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
+want = {"skill-" + n for n in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")}
+assert len(ids) == 4 and set(ids) == want, ids
+PY
+    then ok "G1 bind replaces old-version ids with highest-version ids"; else bad "G1 bind replaces old-version ids with highest-version ids"; fi
+else
+    bad "G1 bind-skills with duplicate version records"
+fi
+set_state 'extra_records=[]' 'agent_skills=[]'
+
+# --- R2: curated deletion / unapproved records must not false-alarm --------
+set_state 'removed=["fault-scoping","joint-diagnosis","report-draft","knowledge-qa"]'
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
+    AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+    AGENTSKILL_SKILLS_DIR="$TMP/r2-deleted-dest" \
+    "$SCRIPT" pull --via host --apply >"$TMP/r2-deleted" 2>&1; then
+    expect_contains "$TMP/r2-deleted" "owner session sees no skill records" "R2 curated deletion explains empty listing"
+    expect_absent "$TMP/r2-deleted" "last_sync_count=4" "R2 no stale last_sync_count guard error"
+else
+    bad "R2 curated deletion explains empty listing"
+fi
+set_state 'removed=[]' \
+    'statuses={"fault-scoping":"pending","joint-diagnosis":"pending","report-draft":"pending","knowledge-qa":"pending"}'
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
+    AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+    AGENTSKILL_SKILLS_DIR="$TMP/r2-unapproved-dest" \
+    "$SCRIPT" pull --via host --apply >"$TMP/r2-unapproved" 2>&1; then
+    expect_contains "$TMP/r2-unapproved" "visible skill record(s) are not approved" "R2 unapproved records do not false-alarm"
+else
+    bad "R2 unapproved records do not false-alarm"
+fi
+
+# --- R3: resources:read-only identity without sources:manage ---------------
+set_state 'statuses={}' 'deny_sources=true' \
+    'removed=["fault-scoping","joint-diagnosis","report-draft","knowledge-qa"]'
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$TMP/r3-key-dest" \
+    "$SCRIPT" pull --via host --apply >"$TMP/r3-key" 2>&1; then
+    expect_contains "$TMP/r3-key" "resources:read-only identity" "R3 read-only key gets actionable warning"
+    expect_absent "$TMP/r3-key" "sources:manage required" "R3 no hard failure from missing sources:manage"
+else
+    bad "R3 read-only key gets actionable warning"
+fi
+if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
+    AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
+    AGENTSKILL_SKILLS_DIR="$TMP/r3-owner-dest" \
+    "$SCRIPT" pull --via host --apply >"$TMP/r3-owner" 2>&1; then
+    expect_absent "$TMP/r3-owner" "sources:manage" "R3 owner session never calls sources:manage on empty listing"
+else
+    bad "R3 owner session never calls sources:manage on empty listing"
+fi
+set_state 'deny_sources=false' 'removed=[]' 'record_version="1.0.0"'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

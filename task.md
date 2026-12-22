@@ -5,7 +5,8 @@
 > 评估基线为 **4 个提交**：`ab2dd08` → `8033567` → `e918a26` → `c155b78`，评估时工作树干净；
 > 完整度评估发现 1 – 8 已由修复提交 `1748565` 落地（见 §5），残留发现 N1 – N6 已由 `8b4b973`
 > 修复；v4 评估的 M1 – M7 与 §6 残留条目已在本轮修复（见 §5 末行）；v6 评估的内容层发现
-> C1 – C5 已由本轮 1.1.1 修订修复（见 §5）；v8 评估的 F1 – F6 已由本轮 1.2.0 修订修复（见 §5）。
+> C1 – C5 已由本轮 1.1.1 修订修复（见 §5）；v8 评估的 F1 – F6 已由本轮 1.2.0 修订修复（见 §5）；
+> v9 评估的 G1 – G3 与残留 D1 – D3、R1 – R3 已由本轮 1.3.0 修订修复（见 §5）。
 
 ## 1. 交付物
 
@@ -25,14 +26,14 @@
 | `tests/acceptance.sh` | 离线 + 本地替身验收矩阵 | 完成 |
 | `Makefile` / `.github/workflows/ci.yml` | `make verify` 与 CI 入口 | 完成 |
 
-手册基线（v1.2.0 front matter 契约修订后实测，含 front matter 全文字节）：
+手册基线（v1.3.0 修订后实测，含 front matter 全文字节）：
 
 | 技能 | 字节 | 步骤 | 最长步 | sha256 |
 | --- | --- | --- | --- | --- |
-| fault-scoping | 6419 | 10 | 49 | `9618f31ec19da26929eaf2d9281d512af8bc8833d79aa26b68ccbbaa045275d5` |
-| joint-diagnosis | 6200 | 9 | 43 | `02b587fd6a974c92753ec61aeb5bed2c259159d4c03062ac70a20bb731da9754` |
-| report-draft | 6389 | 9 | 41 | `d47a25c6b365f94fb04da2b34f784768abc476e2a6a244582c6c7efdee224b02` |
-| knowledge-qa | 5622 | 9 | 52 | `c615cf936126bdc3e93b004e1485a18e6f6b1244e873ffeb552607a4e1aa9bae` |
+| fault-scoping | 6561 | 10 | 49 | `bada3bd538a638d1c20485ea81fbcd2fd354abc71a14ac53f5a2ab130ed1e1e6` |
+| joint-diagnosis | 6342 | 9 | 43 | `852daa2c1f47801d7431ccdfb25113bd8e33d9d4a3c2346041c32af4629b60c8` |
+| report-draft | 6531 | 9 | 41 | `c47540bd03856d7bf1d2ce92ac7196278d8d3f57b11caca5555354db2fbf66ea` |
+| knowledge-qa | 5764 | 9 | 52 | `b7af535a28d43862f5d4b5ad6ef169e02145555531171420362af9acc6ee9b91` |
 
 ## 2. 任务清单
 
@@ -56,6 +57,7 @@
 | T16 | 修复 v4 发现 M1 – M7 与 v3 残留 | 完成 | `make verify` 66/66：空列表守卫、Breaking changes 节、登录失败回落、身份可见性替身与断言、`make verify-docker` 12/12、全子命令 URL 守卫、尾斜杠规范化、守卫文案去 install 主语 |
 | T17 | 修复 v6 发现 C1 – C5 | 完成 | 手册升至 1.1.1：去掉无工具支撑的链路追踪、改用 AgentMem `verdict` 词汇、步骤改能力名并加映射表、预算注明不含步骤数；`requirements.md` SK-1.8 / `AGENTS.md` 回写行为约束；静态守卫补断言，`make verify` 66/66 |
 | T18 | 修复 v8 发现 F1 – F6 | 完成 | 载荷与手册升至 1.2.0；两份发布说明改写并新增迁移说明；`task.md` 刷新基线与 §3 过期数字；`pull` 严格校验 front matter 并区分诊断、全部失败时非零退出；验收补 `description` 相等与畸形 front matter 矩阵，`make verify` 88/88 |
+| T19 | 修复 v9 发现 G1 – G3 与残留 D1 – D3、R1 – R3 | 完成 | 手册与载荷升至 1.3.0；`pull`/`bind-skills` 按最高语义化版本解析同名记录并替换旧绑定、按技能计数；运行时 front matter 恰好两键；`pull`/`bind` 守卫去 `AGENTHUB_FILES_DIR` 依赖；空列表守卫区分策展/删除/非 owner 且不需 `sources:manage`；验收补 D1 映射表集合、D2 示例与载荷一致、D3 措辞守卫及重复版本/策展/403 矩阵，`make verify` 112/112 |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -120,6 +122,16 @@ v8 修复验证（2026-12-22）：
   本机实测 12/12 通过（一次性非 root 容器，`install --apply` 与容器侧 `pull --apply` 的
   docker 命令本体均覆盖）。
 
+v9 修复验证（2026-12-23）：
+
+- `make verify`：112/112 通过（原 88 项 + 24 项新增断言）：D1 精确 7 行能力→工具映射表与载荷
+  `tools` 顺序、D2 README 示例与载荷一致并去掉测试夹具中的描述副本、D3 映射表措辞；G1 重复版本
+  记录（含 ID 排在旧/新两侧）按最高版本解析、manifest 与 agent 绑定指向最高版本、G3 按技能计数；
+  G2 额外 front matter 键 fail-closed；R1 `pull`/`bind` 不再受 `AGENTHUB_FILES_DIR` 误拦但保留
+  namespace 守卫；R2 策展删除/未批准不再因陈旧 `last_sync_count` 误报；R3 owner 会话不调用
+  `sources:manage`，403 时打印可操作告警。
+- `AGENTS.md` §验证 离线格式守卫同步补 D1/D2/D3 断言，输出 `ok`。
+
 ## 4. 未完成与风险
 
 1. **`install --apply` 的 docker 命令本体**：`make verify-docker`（12/12）已在一次性非 root
@@ -133,6 +145,9 @@ v8 修复验证（2026-12-22）：
    应统一使用 `AGENT_RSI_SKILLS_DIR`。
 6. **manifest 丢失不是无害恢复动作**：归属只认 `.agenthub-skills.json`，丢失或由旧版本写入时同名
    目录会判为 `skip-unrecorded`，需从备份恢复或 `pull --apply --force` 收编（README 已提示）。
+7. **agenthub 侧旧版本记录残留**：版本递增在 agenthub 目录留下 `(namespace, name, version)` 不同的
+   多条记录；`pull`/`bind-skills` 已按最高版本解析并忽略旧记录，但 agenthub 无 registry 删除接口，
+   目录整洁与配额统计仍须由策展人手工下线旧记录（发布说明 §14 / 第十四节已写明）。
 
 ## 5. 变更记录
 
@@ -148,3 +163,4 @@ v8 修复验证（2026-12-22）：
 | 2026-12-21 | v1.1.0 内容增强：四份手册在既有单元格与步骤内吸收 ongrid RCA 方法论（指标/日志/链路追踪关联、拓扑爆炸半径、相关≠根因、查询预算与错误处理、工具发现约定），结构契约不变；版本与 registry、README 示例、基线表同步 |
 | 2026-12-21 | v1.1.1 修复 v6 发现 C1 – C5：手册删除链路追踪关联（无输入契约与取数工具）、`completeness=unknown` 改为 AgentMem `check_answerable` 的 `verdict` 词汇（`partial`/`insufficient`）、步骤工具名改能力名并补「能力与工具映射」表、查询预算注明「工具调用次数，不含步骤数」；`requirements.md` 新增 SK-1.8 并将行为约束回写 `AGENTS.md`；静态守卫补断言，版本与基线同步 |
 | 2026-12-22 | v1.2.0 修复 v8 发现 F1 – F6：载荷与四份手册版本升至 1.2.0；两份发布说明修订「无 front matter」描述并新增格式变更节、Breaking changes 与迁移步骤（手册与脚本必须同时升级）；`AGENTS.md` 变更检查清单与离线守卫、`requirements.md` SK-1.5/SK-2.2/SK-4.3/AC-3/AC-24 同步；`pull` 严格解析 front matter，校验 `name`/`description` 与记录版本，给出可区分诊断并在全部失败时非零退出；验收补 `description == 载荷`、严格 YAML 标量校验与畸形 front matter 对抗矩阵，`make verify` 88/88；`task.md` §1 基线表与 §3 过期数字刷新 |
+| 2026-12-23 | v1.3.0 修复 v9 发现 G1 – G3 与残留 D1 – D3、R1 – R3：手册与载荷升至 1.3.0、映射表措辞改为允许工具全集按需选用（D3）；`pull`/`bind-skills` 按最高语义化版本解析同名记录、点名忽略旧记录并替换旧绑定，汇总按技能计数（G1/G3）；运行时 front matter 恰好两键（G2）；`pull`/`bind` 守卫去 `AGENTHUB_FILES_DIR` 依赖（R1）；空列表守卫区分策展/删除/非 owner 且不需 `sources:manage`（R2/R3）；验收与 `AGENTS.md` 离线守卫补 D1 映射表集合、D2 README 示例与载荷一致断言，`make verify` 112/112；两份发布说明与 `task.md` 基线同步 |

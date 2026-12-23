@@ -34,7 +34,8 @@ Usage: scripts/agenthub-skill-source.sh <install|register|sync|pull|bind-skills>
 Subcommands:
   install        copy skills/ into the agenthub container so file:// endpoints resolve
   register       create or update the kind=skill registry source on agenthub
-  sync           run one sync of that source, importing the skill records
+  sync           run one sync of that source, importing the skill records (with --prune,
+                 also retire source-owned records absent from the updated upstream payload)
   pull           fetch each synced skill manual and write it into the agent's skill dir
   bind-skills   print (and with --apply, PUT) an agent record binding the four skills
 
@@ -42,7 +43,8 @@ Options:
   --apply                 actually perform writes; without it every subcommand is a dry run
   --via container|host    pull destination: the agent container (default) or the host directory
   --force                 overwrite a skill whose local bytes drifted from the manifest
-  --prune                 pull: delete skill directories the source no longer lists
+  --prune                 sync: delete stale source-owned catalogue records;
+                          pull: delete skill directories the source no longer lists
   --hub-url URL           agenthub base URL (default $AGENTHUB_URL or http://localhost:3500)
   --namespace NAME        registry namespace for the source and its records (default agentskill)
   --agent NAME            agent resource name bind-skills targets (default demo-agent)
@@ -131,6 +133,10 @@ if [ -z "$SUBCOMMAND" ]; then
     usage
     exit 2
 fi
+case "$SUBCOMMAND" in
+    sync|pull) ;;
+    *) [ "$PRUNE" -eq 0 ] || die "--prune is only valid for sync or pull" ;;
+esac
 case "$VIA" in
     container|host) ;;
     *) die "--via must be container or host, got: $VIA" ;;
@@ -422,6 +428,10 @@ cmd_sync() {
     if [ "$APPLY" -ne 1 ]; then
         note "[dry-run] POST $HUB_URL/api/registry-sources/$id/sync"
         note "would import the records listed in $REGISTRY_FILE"
+        if [ "$PRUNE" -eq 1 ]; then
+            note "[dry-run] POST $HUB_URL/api/registry-sources/$id/prune"
+            note "would retire source-owned records absent from $REGISTRY_FILE"
+        fi
         return
     fi
     api_call POST "/api/registry-sources/$id/sync"
@@ -432,6 +442,19 @@ r = json.load(sys.stdin)
 print("sync status=%s imported=%s updated=%s skipped=%s total=%s" % (
     r.get("status"), r.get("imported"), r.get("updated"), r.get("skipped"), r.get("total")))
 '
+    if [ "$PRUNE" -eq 1 ]; then
+        # Prune is a second, explicit request: the upstream payload is re-read by
+        # agenthub, and a failed/empty/truncated answer aborts before deleting.
+        api_call POST "/api/registry-sources/$id/prune"
+        require_ok "prune registry source"
+        printf '%s' "$last_body" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+print("pruned %s record(s)" % r.get("deleted", 0))
+for rid in r.get("deleted_ids") or []:
+    print("  deleted %s" % rid)
+'
+    fi
 }
 
 # read_manifest prints the pull manifest at the destination, or nothing.

@@ -94,6 +94,8 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
 ./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
+# 升级时可选（须在 bind-skills --apply 之后）：清理 agenthub 侧已失效的源有记录
+./scripts/agenthub-skill-source.sh sync --apply --prune
 ```
 
 `--agent` 匹配的是 `kind=agent` 资源的 **name**（不是 id，也不是容器名）。用真实名字，比如
@@ -103,7 +105,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 | --- | --- |
 | `install` | 把手册复制进 agenthub 容器，使手册的 `file://` 端点可读。 |
 | `register` | 创建或更新 `kind=skill` 注册源（依据 `registry/agenthub-source.json`）。 |
-| `sync` | 把这四条技能记录导入 agenthub 资源目录（依据 `registry/skills.json`）。 |
+| `sync` | 把这四条技能记录导入 agenthub 资源目录（依据 `registry/skills.json`）；带 `--prune` 时再调用 `POST /api/registry-sources/{id}/prune` 清理该源已失效的记录。 |
 | `pull` | 逐条经 `GET /api/resources/{id}/manual` 取回正文，写入 agent 的技能目录。 |
 | `bind-skills` | 打印（`--apply` 时保存）把四个技能绑到某个 agent 的记录。 |
 
@@ -209,7 +211,11 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 
 `pull` 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），对同名技能只保留**语义化版本
 最高**的一条（agenthub 去重键是 `(namespace, name, version)`，版本递增会留下旧记录），点名日志
-记录被忽略的旧版本，再逐条取回手册并决定本地副本怎么处理：
+记录被忽略的旧版本，再逐条取回手册并决定本地副本怎么处理。若要从 agenthub 侧一并下线旧记录，
+先执行 `bind-skills --apply`（让 agent 绑定指向最高版本 id），再执行 `sync --apply --prune`：
+agenthub 的 `POST /api/registry-sources/{id}/prune` 只删除该源导入、且当前上游载荷中已不存在的
+记录，空载荷/截断/上游故障一律拒绝，`last_sync_count` 与 agent 绑定均不变；`pull` 侧的最高版本
+解析仍作为纵深防御保留。
 
 | 本地状态 | 动作 |
 | --- | --- |
@@ -279,14 +285,15 @@ matter，旧版本仅告警并接受）、正文首行以 `# ` 开头、UTF-8 �
 
 ## 🧪 验证
 
-`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（112 项，内置本地 agenthub 替身的自包含
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（126 项，内置本地 agenthub 替身的自包含
 验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
 单步不足 200 字、正文不超过 256 KiB、front matter 严格解析且 `name` 等于 slug、`description` 与
 载荷一致、7 行能力→工具映射表与 README 示例对齐）、pull 的 front matter 校验矩阵、URL/namespace
 守卫、尾斜杠规范化、restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、
 空列表守卫（策展删除/未批准/403 无 `sources:manage`）、重复版本记录按最高版本解析与按技能计数、
-`register`/`sync` 登录失败回落，以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
-未记录目录与 404 分支；CI 跑同一条命令：
+`register`/`sync` 登录失败回落、`sync --prune` 的 dry-run/成功/幂等/502 失败与先重绑后清理顺序，
+以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、未记录目录与 404 分支；
+CI 跑同一条命令：
 
 ```bash
 make verify
@@ -308,7 +315,8 @@ python3 -m json.tool registry/agenthub-source.json >/dev/null
 脚本行为由 `--help`（退出 0）、无子命令（退出 2）、未知参数（退出 1）固定；`install` 的
 dry-run 会打印两条 docker 命令并报告四份手册。
 
-首次部署仍需对真实实例依次执行五个 `--apply` 步骤；这条链的验收项（AC-10 – AC-17）在
+首次部署仍需对真实实例依次执行五个核心 `--apply` 步骤（升级时可选再执行
+`sync --apply --prune`）；这条链的验收项（AC-10 – AC-17）在
 [`requirements.md`](./requirements.md)。
 
 <div align="right">

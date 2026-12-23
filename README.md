@@ -99,6 +99,8 @@ python3 -m http.server 8099 --bind 0.0.0.0  # internal network only
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
 ./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
+# Optional on upgrades (after bind-skills --apply): retire stale source-owned catalogue records
+./scripts/agenthub-skill-source.sh sync --apply --prune
 ```
 
 `--agent` matches a `kind=agent` resource **name** (not its id, nor the container name). Use a
@@ -109,7 +111,7 @@ its id). When the name is not found the script lists the available names.
 | --- | --- |
 | `install` | Copies the manuals into the agenthub container so their `file://` endpoints resolve. |
 | `register` | Creates or updates a `kind=skill` registry source (from `registry/agenthub-source.json`). |
-| `sync` | Imports the four skill records into agenthub's catalogue (from `registry/skills.json`). |
+| `sync` | Imports the four skill records into agenthub's catalogue (from `registry/skills.json`); with `--prune`, also calls `POST /api/registry-sources/{id}/prune` to retire stale source-owned records. |
 | `pull` | Reads each manual through `GET /api/resources/{id}/manual` and writes it into the agent's skill directory. |
 | `bind-skills` | Prints, and with `--apply` saves, a record binding the four skills to an agent. |
 
@@ -225,7 +227,12 @@ must be changed to an address it can reach.
 `pull` reads approved `kind=skill` records in the namespace, 100 per page, resolves each skill name
 to its **highest semantic version** (agenthub's dedup key is `(namespace, name, version)`, so a
 version bump leaves old records in the catalogue), logs ignored superseded records, then fetches
-each selected manual and decides what to do with the local copy:
+each selected manual and decides what to do with the local copy. To remove those old records from
+agenthub itself, run `bind-skills --apply` first (so agent bindings point at the highest-version
+ids), then `sync --apply --prune`: agenthub's `POST /api/registry-sources/{id}/prune` deletes only
+source-owned records absent from the current upstream payload, refuses empty/truncated/broken
+payloads, and leaves `last_sync_count` and agent bindings untouched. `pull` still resolves the
+highest version as defence in depth.
 
 | Local state | Action |
 | --- | --- |
@@ -305,7 +312,7 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-`make verify` runs `bash -n` plus `tests/acceptance.sh` (112 checks), a self-contained suite with a
+`make verify` runs `bash -n` plus `tests/acceptance.sh` (126 checks), a self-contained suite with a
 local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
 (four records, unique names, strictly parsed front matter with `name` matching the slug and
 `description` matching the payload, the canonical 7-row capability-to-tool mapping table, README
@@ -313,8 +320,9 @@ example parity, 8–10 numbered steps, under 200 characters per step, under 256 
 front-matter validation matrix, the URL/namespace guards, trailing-slash normalisation, restricted
 visibility (API key cannot see restricted records; owner session can pull/bind them), the
 empty-listing guard (curation, stale `last_sync_count`, 403 without `sources:manage`), duplicate
-version resolution and skill-count summaries, login-failure fallback for `register`/`sync`, and the
-pull branches for create, idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded
+version resolution and skill-count summaries, `sync --prune` (dry-run, success, idempotence, 502
+failure, rebind-before-prune order), login-failure fallback for `register`/`sync`, and the pull
+branches for create, idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded
 directories and 404 manuals.
 CI runs the same command:
 
@@ -338,8 +346,9 @@ python3 -m json.tool registry/agenthub-source.json >/dev/null
 Script behaviour is pinned by `--help` (exit 0), no subcommand (exit 2) and an unknown argument
 (exit 1); `install` in dry-run prints the two docker commands and reports four manuals.
 
-The first live deployment still has to run the five `--apply` steps against a real instance. The
-acceptance criteria for that chain (AC-10 – AC-17) live in [`requirements.md`](./requirements.md).
+The first live deployment still has to run the five core `--apply` steps against a real instance
+(plus the optional `sync --apply --prune` on upgrades). The acceptance criteria for that chain
+(AC-10 – AC-17) live in [`requirements.md`](./requirements.md).
 
 <div align="right">
 

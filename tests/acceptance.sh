@@ -258,7 +258,7 @@ fi
 # --- local mock of the agenthub control plane ------------------------------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 HUB="http://127.0.0.1:$PORT"
-printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[],"extra_records":[],"statuses":{},"deny_sources":false,"restricted":false,"login_fail":false}' >"$TMP/state.json"
+printf '{"sources":[],"agent_skills":[],"removed":[],"missing_manual":[],"extra_records":[],"statuses":{},"deny_sources":false,"restricted":false,"login_fail":false,"deleted_ids":[],"prune_calls":0,"prune_fail":false}' >"$TMP/state.json"
 cat >"$TMP/mock.py" <<'PY'
 import hashlib, http.server, json, os, sys, urllib.parse
 root, state_path, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -279,10 +279,11 @@ def strip_front_matter(text):
 def skill_rows():
     st = state()
     removed = set(st.get("removed", []))
+    deleted = set(st.get("deleted_ids", []))
     rows = []
     for name in sorted(os.listdir(os.path.join(root, "skills"))):
         path = os.path.join(root, "skills", name, "SKILL.md")
-        if not os.path.isfile(path) or name in removed:
+        if not os.path.isfile(path) or name in removed or "skill-" + name in deleted:
             continue
         raw = open(path, "rb").read()
         rows.append({"name": name, "id": "skill-" + name,
@@ -293,7 +294,7 @@ def skill_rows():
     # upgrade leaves old records in the catalogue, sorted by random-looking ID.
     for extra in st.get("extra_records", []):
         name = extra["name"]
-        if name in removed:
+        if name in removed or extra["id"] in deleted:
             continue
         raw = open(os.path.join(root, "skills", name, "SKILL.md"), "rb").read()
         content = strip_front_matter(raw.decode("utf-8")) if extra.get("legacy") else raw.decode("utf-8")
@@ -420,6 +421,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             save(st)
             self.send_json(200, {"status": "completed", "imported": 4,
                                  "updated": 0, "skipped": 0, "total": 4})
+            return
+        if path.endswith("/prune"):
+            st["prune_calls"] = st.get("prune_calls", 0) + 1
+            if st.get("prune_fail"):
+                save(st)
+                self.send_json(502, {"error": "upstream_unreachable"})
+                return
+            # Keep keys present in the current upstream payload; everything
+            # else owned by this source is retired (as agenthub Prune does).
+            version = st.get("record_version", "1.0.0")
+            keep = {(name, version) for name in sorted(os.listdir(os.path.join(root, "skills")))}
+            deleted = set(st.get("deleted_ids", []))
+            newly = sorted(r["id"] for r in skill_rows()
+                           if (r["name"], r["version"]) not in keep)
+            st["deleted_ids"] = sorted(deleted | set(newly))
+            save(st)
+            self.send_json(200, {"deleted": len(newly), "deleted_ids": newly,
+                                 "at": "2026-12-23T00:00:00Z"})
             return
         self.send_json(404, {"error": "not found"})
 
@@ -900,6 +919,81 @@ else
     bad "R3 owner session never calls sources:manage on empty listing"
 fi
 set_state 'deny_sources=false' 'removed=[]' 'record_version="1.0.0"'
+
+# --- P1..P5: sync --prune delegates catalogue cleanup to agenthub ----------
+set_state 'record_version="1.3.0"' 'deleted_ids=[]' 'prune_calls=0' 'prune_fail=false' \
+    'agent_skills=["skill-0000000000000000"]' \
+    'extra_records=[{"name":"joint-diagnosis","id":"skill-0000000000000000","version":"1.2.0"},{"name":"report-draft","id":"skill-ffffffffffffffff","version":"1.2.0"}]'
+if run_hub sync --prune >"$TMP/prune-dry" 2>&1; then
+    expect_contains "$TMP/prune-dry" "[dry-run] POST $HUB/api/registry-sources/src-1/sync" "P1 sync --prune dry-run prints sync"
+    expect_contains "$TMP/prune-dry" "[dry-run] POST $HUB/api/registry-sources/src-1/prune" "P1 sync --prune dry-run prints prune"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+assert json.load(open(sys.argv[1], encoding="utf-8"))["prune_calls"] == 0
+PY
+    then ok "P1 dry-run makes no prune call"; else bad "P1 dry-run makes no prune call"; fi
+else
+    bad "P1 sync --prune dry-run"
+fi
+# Rebind before pruning: prune does not rewrite agent bindings, so removing
+# superseded ids while the old records still exist is the safe order.
+if run_hub bind-skills --apply >"$TMP/prune-bind" 2>&1; then
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
+want = {"skill-" + n for n in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")}
+assert len(ids) == 4 and set(ids) == want, ids
+PY
+    then ok "P2 bind-skills --apply before prune drops superseded ids"; else bad "P2 bind-skills --apply before prune drops superseded ids"; fi
+else
+    bad "P2 bind-skills --apply before prune"
+fi
+if run_hub sync --apply --prune >"$TMP/prune-apply" 2>&1; then
+    expect_contains "$TMP/prune-apply" "sync status=completed" "P3 sync --apply --prune runs sync"
+    expect_contains "$TMP/prune-apply" "pruned 2 record(s)" "P3 prune reports deleted count"
+    expect_contains "$TMP/prune-apply" "  deleted skill-0000000000000000" "P3 prune reports deleted ids"
+    expect_contains "$TMP/prune-apply" "  deleted skill-ffffffffffffffff" "P3 prune reports second deleted id"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["prune_calls"] == 1, st
+assert st["deleted_ids"] == ["skill-0000000000000000", "skill-ffffffffffffffff"], st
+assert st["sources"][0]["last_sync_count"] == 4, st
+want = {"skill-" + n for n in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")}
+assert set(st["agent_skills"]) == want, st["agent_skills"]
+PY
+    then ok "P3 prune state, bindings and last_sync_count preserved"; else bad "P3 prune state, bindings and last_sync_count preserved"; fi
+else
+    bad "P3 sync --apply --prune"
+fi
+if run_hub sync --apply --prune >"$TMP/prune-again" 2>&1; then
+    expect_contains "$TMP/prune-again" "pruned 0 record(s)" "P4 second prune is idempotent"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["prune_calls"] == 2 and len(st["deleted_ids"]) == 2, st
+PY
+    then ok "P4 second prune calls endpoint once more"; else bad "P4 second prune calls endpoint once more"; fi
+else
+    bad "P4 second prune is idempotent"
+fi
+set_state 'prune_fail=true'
+if run_hub sync --apply --prune >"$TMP/prune-fail" 2>&1; then
+    bad "P5 prune failure aborts with non-zero status"
+else
+    expect_contains "$TMP/prune-fail" "prune registry source: HTTP 502" "P5 prune failure reports HTTP 502"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["prune_calls"] == 3 and len(st["deleted_ids"]) == 2, st
+PY
+    then ok "P5 prune failure deletes nothing further"; else bad "P5 prune failure deletes nothing further"; fi
+fi
+if "$SCRIPT" register --prune >"$TMP/prune-invalid" 2>&1; then
+    bad "P6 --prune rejected on register"
+else
+    expect_contains "$TMP/prune-invalid" "--prune is only valid for sync or pull" "P6 --prune rejected on register"
+fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -146,8 +146,8 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 - **front matter 必须恰好两个键**（`v1.3.0`）：运行时现拒绝 `version:` 等额外键，与静态守卫及
   AC-3 一致。
 - **版本递增会在 agenthub 目录留下旧记录**（`v1.3.0`）：`pull` 与 `bind-skills` 现始终按最高
-  语义化版本解析，但 agenthub 无 registry 清理接口；若需保持目录整洁，仍需策展人手工下线被取代
-  的旧记录。详见第十四节。
+  语义化版本解析；在支持 `POST /api/registry-sources/{id}/prune` 的 agenthub 上，先执行
+  `bind-skills --apply` 再执行 `sync --apply --prune` 即可下线旧记录。详见第十四、十五节。
 
 ## 九、前置与兼容性
 
@@ -159,7 +159,7 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 
 ## 十、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（112 项，内置带身份语义的本地
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（126 项，内置带身份语义的本地
 agenthub 替身，覆盖离线守卫（7 行能力→工具映射表、README 与载荷一致、措辞）、URL/namespace
 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
 过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫、
@@ -231,8 +231,9 @@ v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front 
 - **G1（P2）**：agenthub 去重键为 `(namespace, name, version)`，v1.2.0 强制升级后每个技能留下
   两条已批准记录，且按随机 ID 排序。`pull` 与 `bind-skills` 现按语义化版本最高者解析，点名日志
   `ignore superseded record <name> v<旧> (id …); using v<新> (id …)`，`bind-skills` 还会替换指向
-  旧版本记录的绑定。**迁移说明**：agenthub 无 registry 清理接口，被取代的旧记录仍留在目录中；
-  若需保持目录整洁，仍须由策展人手工下线。
+  旧版本记录的绑定。**迁移说明**：先执行 `bind-skills --apply`（在旧记录仍存在时替换绑定），
+  再执行 `sync --apply --prune` 经 agenthub 的 `POST /api/registry-sources/{id}/prune` 下线源有
+  的旧记录（见第十五节）；`pull` 侧最高版本解析仍作为纵深防御保留。
 - **G2（P3）**：运行时 front matter 校验现与静态守卫及 AC-3 一致，恰好要求 `name` 与
   `description` 两个键，额外键 fail-closed 并给出可区分诊断。
 - **G3（P3）**：`pull` 先按技能去重再生成计划，`pulled N skill(s)` 的 N 为技能数而非记录数；
@@ -245,3 +246,19 @@ v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front 
 - **R2 / R3（P3）**：已批准列表为空时先查不带 status 的可见记录；策展未批准与 owner 会话下记录
   已删除/下线的情况均告警返回，不再因陈旧的 `last_sync_count` 误报。仅非 owner 身份检查
   `last_sync_count`，403 时打印可操作告警而非额外要求 `sources:manage`。
+
+## 十五、`sync --prune` 对接 agenthub 源清理（2026-12-23）
+
+agenthub 新增 `POST /api/registry-sources/{id}/prune`（`sources:manage`），目录清理不再需要策展人
+手工删除。`agentskill` 复用 `sync --prune`，不新增子命令，也不自动清理：
+
+- `sync --prune`（dry-run）额外打印 `[dry-run] POST …/prune` 但不调用接口；
+  `sync --apply --prune` 在成功 `sync` 后再调用 prune，打印 `pruned N record(s)` 与排序后的
+  `deleted_ids`。prune 返回 4xx/5xx 时命令以 `prune registry source: HTTP <status> <body>` 失败退出。
+- `--prune` 仅对 `sync` / `pull` 有效：`pull` 仍只删 manifest 记录而上游不再列出的本地目录；
+  `sync` 则清理 agenthub 侧源有记录。
+- 1.2.0→1.3.0 升级的安全顺序：`bind-skills --apply`（旧记录仍在时替换绑定，因为 prune 不改写
+  agent 绑定）→ `sync --apply --prune` → `pull --apply`。上游故障、空载荷、截断或非法条目会让
+  agenthub 拒绝删除任何记录；`last_sync_count` 不变。
+- 验收替身与测试覆盖 dry-run、成功、幂等、502 失败、先重绑后清理顺序以及其他子命令拒绝
+  `--prune`；`make verify` 126/126。

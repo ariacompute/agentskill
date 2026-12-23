@@ -104,7 +104,14 @@ install（手册进 agenthub 容器）→ register（注册 kind=skill 源）
 - **同名记录按最高语义化版本解析**：agenthub 的去重键是 `(namespace, name, version)`，版本递增
   会留下旧记录且按随机 ID 排序；`pull` 与 `bind-skills` 对每个 name 只取版本最高的一条，其余点名
   日志「ignore superseded record …」，绑定中指向旧版本的 id 一并替换。`pull` 的汇总计数按技能
-  去重（`pulled N skill(s)` 的 N 是技能数，不是记录数）。旧记录需由策展人在 agenthub 侧下线。
+  去重（`pulled N skill(s)` 的 N 是技能数，不是记录数）。旧记录可用 `sync --apply --prune` 在
+  agenthub 侧下线（upgrade 前先 `bind-skills --apply` 替换旧绑定）；`pull` 侧的最高版本解析仍保留，
+  作为纵深防御。
+- **`sync --prune` 显式清理**：agenthub 提供 `POST /api/registry-sources/{id}/prune`（`sources:manage`），
+  按 `(namespace, name, version)` 只删除该源导入、且当前上游载荷中已不存在的记录；空载荷/截断/上游
+  失败一律 fail-closed，不动 `last_sync_count`，也不改写 agent 的 `kind_config.agent.skills`。
+  `--prune` 仅在 `sync` / `pull` 有效：对 `sync` 是在成功 `sync` 后再发一次 prune 请求（dry-run 只
+  打印请求），对 `pull` 是删除 manifest 记录而上游不再列出的本地目录。
 - `pull` 的覆盖规则：先按 manifest 判定归属——无记录的已存在目录一律 `skip-unrecorded`（即使与
   上游逐字节相同，也不会被纳入 manifest），本地漂移走 `skip-drift`，两者都只有 `--force` 才覆盖；
   有记录且本地与上游一致为 `skip-unchanged`，有记录且上游已变为 `update`；`--prune` 只删 manifest
@@ -139,6 +146,8 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 ./scripts/agenthub-skill-source.sh install --apply
 ./scripts/agenthub-skill-source.sh register --apply
 ./scripts/agenthub-skill-source.sh sync --apply
+./scripts/agenthub-skill-source.sh bind-skills --apply          # 升级时先替换旧版本绑定
+./scripts/agenthub-skill-source.sh sync --apply --prune         # 可选：清理 agenthub 侧旧版本记录
 ./scripts/agenthub-skill-source.sh pull --apply                 # 默认 --via container
 ./scripts/agenthub-skill-source.sh bind-skills                 # 只打印 payload
 ./scripts/agenthub-skill-source.sh bind-skills --apply --agent <name>
@@ -152,13 +161,14 @@ python3 -m http.server 8099 --bind 0.0.0.0   # 只在可信内网提供 registry
 
 ## 验证
 
-改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`，112 项）。验收脚本内置带身份语义
+改动后先跑 `make verify`（= `bash -n` + `tests/acceptance.sh`，126 项）。验收脚本内置带身份语义
 的本地 agenthub 替身，无需 docker 或 live 服务即可覆盖离线门禁（含 D1 映射表集合、D2 README 示例
 与载荷一致、D3 措辞）、`install`/`register`/`sync` 的 URL 前缀守卫与 `pull`/`bind-skills` 的
 namespace 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status 过滤与标题解析、restricted
 可见性（API key 不可见、owner 会话可拉取/绑定）、空列表守卫（策展删除/未批准/403 无
-`sources:manage`）、重复版本记录按最高版本解析与按技能计数、登录失败回落，以及 pull 的创建/
-幂等/摘要篡改/漂移/`--force`/`--prune`/未记录/404 分支；CI（`.github/workflows/ci.yml`）在
+`sources:manage`）、重复版本记录按最高版本解析与按技能计数、`sync --prune` 的 dry-run/成功/幂等/
+502 失败与先重绑后清理顺序、登录失败回落，以及 pull 的创建/幂等/摘要篡改/漂移/`--force`/
+`--prune`/未记录/404 分支；CI（`.github/workflows/ci.yml`）在
 push 与 PR 上跑同一条命令。有 docker 时再跑 `make verify-docker`（12 项，一次性非 root 容器）覆盖 `install
 --apply` 与容器侧 `pull --apply` 的真实 docker 命令本体。手工离线检查：
 
@@ -246,7 +256,8 @@ PY
 - [ ] front matter 恰好含 `name: <slug>` 与 `description`（与 `skills.json.description` 逐字一致），正文首行 `# 中文标题（slug）`、8–10 步、单步 < 200 字。
 - [ ] 内容纪律（SK-1.8）：预算写明「不含步骤数」、无链路追踪、无 `completeness=unknown`、步骤只用能力名且带「能力与工具映射（允许工具全集）」表（按需选用）；映射表 7 行工具列与 `skills.json.tools` 顺序一致，两份 README 示例 JSON 同步。
 - [ ] 目录名 = `skills.json.name` = `url` 末段；`package` / `docs` 指向存在的文件。
-- [ ] 正文改动会改变 sha256：递增 `skills.json` 的 `version`（及手册 `| 版本 |` 行），同步两份发布说明，已部署实例需同时升级脚本并重跑 `sync`（或 `install`）与 `pull` 才会更新；改了手册格式就必须同步脚本校验、载荷版本与发布说明；版本递增会在 agenthub 侧留下旧记录，升级后须提醒策展人手工下线。
+- [ ] 正文改动会改变 sha256：递增 `skills.json` 的 `version`（及手册 `| 版本 |` 行），同步两份发布说明，已部署实例需同时升级脚本并重跑 `sync`（或 `install`）与 `pull` 才会更新；改了手册格式就必须同步脚本校验、载荷版本与发布说明；版本递增会在 agenthub 侧留下旧记录，升级后应按 `bind-skills --apply` →
+`sync --apply --prune` 清理（旧版 agenthub 无 prune 端点时仍须策展人手工下线）。
 - [ ] `task.md` §1 基线表（字节 / 步数 / 最长步 / sha256）与 §3 正文按最新手册刷新。
 - [ ] 新子命令默认 dry-run；凭据仍只从环境读；写盘校验不被绕过。
 - [ ] `README_cn.md` 的命令与选项同步更新。

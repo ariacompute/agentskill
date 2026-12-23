@@ -102,6 +102,12 @@
 - **SK-3.3 同步**：`sync` 要求源已注册（否则报错并提示先 `register --apply`）；`--apply` 时
   `POST /api/registry-sources/{id}/sync`，并输出
   `status / imported / updated / skipped / total`。
+- **SK-3.5 目录清理（`sync --prune`，可选）**：`sync` 带 `--prune` 时，在成功 `sync` 后再
+  `POST /api/registry-sources/{id}/prune`，输出 `pruned N record(s)` 及 `deleted_ids`；agenthub
+  按 `(namespace, name, version)` 只删除该源导入、且当前上游载荷中不再存在的记录，空载荷/截断/上游
+  失败 fail-closed，不改 `last_sync_count`，也不改写 agent 绑定（升级部署应先
+  `bind-skills --apply` 再 `sync --apply --prune`）。dry-run 只打印该 `POST` 请求，不调用接口。
+  `--prune` 仅对 `sync` / `pull` 有效，其他子命令直接报错。
 - **SK-3.4 URL 前缀守卫**：`install` / `register` / `sync` 在执行前校验载荷每条 `url` 都以
   `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头（先规范化 `AGENTHUB_FILES_DIR` 末尾斜杠）；
   不一致直接报错退出（dry-run 同样校验），不得让端点在 `pull` 阶段以 404 静默消失，也不得注册出
@@ -205,7 +211,8 @@
 **dry-run（默认，不写任何东西）**
 
 - AC-6 `install` 打印 `docker exec … mkdir -p` 与 `docker cp …`，并报告 4 份手册。
-- AC-7 `register` / `sync` 打印将发的 `POST` / `PUT` 与 payload，不创建、不更新源。
+- AC-7 `register` / `sync` 打印将发的 `POST` / `PUT` 与 payload，不创建、不更新源；`sync --prune`
+  额外打印 `[dry-run] POST …/prune`，不调用清理接口。
 - AC-8 `pull` 只做 GET 与下载校验，打印 `would write …`；目标目录字节不变。
 - AC-9 `bind-skills` 打印 agent 名与要绑定的技能，不发送 `PUT`。
 
@@ -248,6 +255,10 @@
   与载荷不一致而失败；namespace 不一致时仍报错退出。
 - AC-27 `resources:read` 权限边界：owner 会话在空列表时不调用 `sources:manage`；非 owner 身份遇到
   403 时打印可操作告警，不因缺少 `sources:manage` 而硬失败。
+- AC-28 `sync --prune`：成功 `sync` 后再调用 `POST /api/registry-sources/{id}/prune`，打印
+  `pruned N record(s)` 与删除 id，重复执行报 `pruned 0 record(s)`；代理返回 502 时非零退出并
+  报 `prune registry source: HTTP 502`，不继续删除；`last_sync_count` 与已绑定的最高版本 id 不变；
+  `register --prune` 被拒绝。
 
 自动化回归：`make verify` 运行 `tests/acceptance.sh`，用本地 agenthub 替身覆盖上述可离线断言；
 `.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。`make verify-docker` 可选地

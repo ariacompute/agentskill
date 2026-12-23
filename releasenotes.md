@@ -181,9 +181,9 @@ measured digests and open items.
 - **Front matter must contain exactly two keys** (`v1.3.0`). Runtime validation now
   rejects extra keys such as `version:`, matching the static guard and AC-3.
 - **Version increments leave old records in the agenthub catalogue** (`v1.3.0`).
-  `pull` and `bind-skills` now always select the highest semantic version, but
-  agenthub has no registry prune endpoint: curators must still retire superseded
-  records manually if catalogue hygiene or quota counts matter. See §14.
+  `pull` and `bind-skills` now always select the highest semantic version; on an
+  agenthub with `POST /api/registry-sources/{id}/prune`, run `bind-skills --apply`
+  then `sync --apply --prune` to retire superseded records. See §14 and §15.
 
 ## 9. Prerequisites and compatibility
 
@@ -198,7 +198,7 @@ measured digests and open items.
 
 ## 10. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (112
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (126
 checks), a self-contained identity-aware mock-agenthub suite covering offline
 checks (including the canonical mapping table, README/payload parity and wording
 guards), the URL/namespace guards, trailing-slash normalisation,
@@ -294,9 +294,10 @@ the byte counts and sha256 baselines.
   upgrade left two approved records per skill, ordered by random-looking ID. `pull` and
   `bind-skills` now resolve each name to the highest semantic version, log
   `ignore superseded record <name> v<old> (id …); using v<new> (id …)`, and `bind-skills`
-  replaces stale old-version bindings. **Migration note**: agenthub has no registry prune
-  endpoint, so superseded records remain in the catalogue; curators must retire them manually
-  if catalogue hygiene matters.
+  replaces stale old-version bindings. **Migration note**: run `bind-skills --apply` first, then
+  `sync --apply --prune` to retire superseded source-owned records via agenthub's
+  `POST /api/registry-sources/{id}/prune` (see §15); `pull` keeps highest-version resolution as
+  defence in depth.
 - **G2 (P3)**: runtime front matter validation now enforces exactly `name` and `description`,
   matching the static guard and AC-3; extra keys fail closed with a distinguishable diagnostic.
 - **G3 (P3)**: `pull` deduplicates by skill before planning, so `pulled N skill(s)` counts
@@ -313,3 +314,22 @@ the byte counts and sha256 baselines.
   listing. Curated/unapproved records and owner-session deletions return a warning instead of a
   stale `last_sync_count` error. Only non-owner identities inspect `last_sync_count`, and a 403
   prints an actionable warning instead of requiring `sources:manage` beyond `resources:read`.
+
+## 15. Source-scoped registry cleanup via `sync --prune` (2026-12-23)
+
+Agenthub now exposes `POST /api/registry-sources/{id}/prune` (`sources:manage`), so catalogue
+cleanup no longer needs manual curator deletion. `agentskill` reuses `sync --prune` rather than
+adding a subcommand or automatic pruning:
+
+- `sync --prune` (dry-run) prints the additional `[dry-run] POST …/prune` request without calling
+  it; `sync --apply --prune` runs a successful `sync` and then calls prune, printing
+  `pruned N record(s)` plus the sorted `deleted_ids`. A 4xx/5xx from prune fails the command with
+  `prune registry source: HTTP <status> <body>`.
+- `--prune` is accepted only for `sync` and `pull`; on `pull` it still deletes stale local
+  directories recorded in the manifest, while on `sync` it retires agenthub catalogue records.
+- Safe migration from a 1.2.0→1.3.0 upgrade: `bind-skills --apply` (rebind old-version ids while
+  the old records are still present, since prune does not rewrite agent bindings) →
+  `sync --apply --prune` → `pull --apply`. Upstream failure, empty payload, truncation or a
+  malformed entry makes agenthub refuse to delete anything; `last_sync_count` is unchanged.
+- Acceptance mock and tests cover dry-run, success, idempotence, 502 failure, rebind-before-prune
+  ordering and `--prune` rejection on other subcommands; `make verify` is 126/126.

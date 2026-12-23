@@ -105,8 +105,13 @@
 - **SK-3.5 目录清理（`sync --prune`，可选）**：`sync` 带 `--prune` 时，在成功 `sync` 后再
   `POST /api/registry-sources/{id}/prune`，输出 `pruned N record(s)` 及 `deleted_ids`；agenthub
   按 `(namespace, name, version)` 只删除该源导入、且当前上游载荷中不再存在的记录，空载荷/截断/上游
-  失败 fail-closed，不改 `last_sync_count`，也不改写 agent 绑定（升级部署应先
-  `bind-skills --apply` 再 `sync --apply --prune`）。dry-run 只打印该 `POST` 请求，不调用接口。
+  失败 fail-closed，不改 `last_sync_count`，也不改写 agent 绑定。调用 prune 前（dry-run 同样）必须
+  核对所有 agent 的 `kind_config.agent.skills`：以上游载荷 `(name, version)` 键为准（结合可见目录
+  把 id 映射到键），若仍有绑定指向将被删除的记录，则以 `sync --prune refused` 拒绝并列出
+  `agent=id`（包括新记录尚未导入、目录只有旧版本的情形）；非 owner 身份看不到绑定 id 时同样
+  fail-closed。升级部署
+  顺序必须为 `sync --apply` → `bind-skills --apply` → `sync --apply --prune` → `pull --apply`
+  （重绑在导入新记录之后、清理之前）。dry-run 只打印该 `POST` 请求，不调用接口。
   `--prune` 仅对 `sync` / `pull` 有效，其他子命令直接报错。
 - **SK-3.4 URL 前缀守卫**：`install` / `register` / `sync` 在执行前校验载荷每条 `url` 都以
   `file://$AGENTHUB_FILES_DIR/<namespace>/skills/` 开头（先规范化 `AGENTHUB_FILES_DIR` 末尾斜杠）；
@@ -122,8 +127,8 @@
   `kind=skill&namespace=<ns>`（不带 status）复查可见记录：有可见未批准记录则告警并正常返回；
   owner 会话下仍为空说明记录已被策展删除/下线，正常返回，不再因陈旧的 `last_sync_count` 误报；
   仅非 owner 身份（API key `IsOwner=false`）才查 `GET /api/registry-sources?namespace=<ns>`：
-  目标源 `last_sync_count > 0` 时显式报错退出；源查询被拒绝（403）时打印可操作告警，不额外要求
-  `sources:manage`，也不得把非 owner 的可见性错误当作静默空转。
+  目标源 `last_sync_count > 0` 时显式报错退出；源查询被拒绝（403）时同样非零退出并提示改用 owner
+  会话，不额外要求 `sources:manage`，也不得把非 owner 的可见性错误当作静默空转。
 - **SK-4.2 取正文**：逐条 `GET /api/resources/{id}/manual`；非 `200` 一律跳过并打印 HTTP 状态
   （`404` 表示无手册或旧镜像未实现该路由）。响应字段：
 
@@ -169,7 +174,9 @@
 - `bind-skills` 读取已批准的四个技能（同名只取最高语义化版本记录）与目标 agent（默认
   `demo-agent`，可用 `--agent` 或 `AGENTHUB_SKILL_AGENT` 指定）。
 - 只向 `kind_config.agent.skills` 追加尚不存在的 skill id，保留原有顺序与其它字段；不得重复。
-  若原有绑定包含同名技能的旧版本记录 id，先移除该旧 id 再追加最高版本 id。
+  若原有绑定包含同名技能的旧版本记录 id，先移除该旧 id 再追加最高版本 id；若原有绑定包含目录中
+  已不存在的悬空 id（列表查不到时用 `GET /api/resources/{id}` 探测，404 即视为悬空），必须一并
+  剔除并打印 `removed dangling id <id>`，不得在悬空 id 旁继续追加新 id。
 - 有技能尚未同步时直接报错并列出缺失名称，不发送 `PUT`。
 - 默认只打印 payload；`--apply` 才 `PUT /api/resources/{id}`。该写入需要 `resources:write`。
 
@@ -239,8 +246,8 @@
   明确错误而非空目录，owner 会话 `pull` 四份正文一致且 `bind-skills` 成功。
 - AC-21 空列表守卫：已批准列表为空时先查不带 status 的可见记录；有可见未批准记录或 owner 会话下
   记录已被策展删除/下线时告警并正常返回（不因陈旧 `last_sync_count` 误报）；非 owner 身份下源
-  `last_sync_count > 0` 时 `pull` 报错退出，源查询被 403 拒绝时打印可操作告警而不额外要求
-  `sources:manage`。
+  `last_sync_count > 0` 时 `pull` 报错退出，源查询被 403 拒绝时同样报错退出并提示改用 owner 会话，
+  不额外要求 `sources:manage`，也不落盘任何目录。
 - AC-22 登录失败回落：同时有 API key 与错误邮箱密码时，`register`/`sync` 告警后回落 key 成功，
   `pull`/`bind-skills` 仍失败；没有 key 或半套凭据明确报错。
 - AC-23 docker 实测：`make verify-docker` 在一次性非 root 容器中跑通 `install --apply` 与容器侧
@@ -254,11 +261,16 @@
 - AC-26 守卫权限边界：`pull` / `bind-skills` 只校验载荷 namespace，不因 `AGENTHUB_FILES_DIR`
   与载荷不一致而失败；namespace 不一致时仍报错退出。
 - AC-27 `resources:read` 权限边界：owner 会话在空列表时不调用 `sources:manage`；非 owner 身份遇到
-  403 时打印可操作告警，不因缺少 `sources:manage` 而硬失败。
+  403 时不因缺少 `sources:manage` 报原始权限错误，但必须 fail-closed 非零退出并提示改用 owner 会话。
 - AC-28 `sync --prune`：成功 `sync` 后再调用 `POST /api/registry-sources/{id}/prune`，打印
   `pruned N record(s)` 与删除 id，重复执行报 `pruned 0 record(s)`；代理返回 502 时非零退出并
   报 `prune registry source: HTTP 502`，不继续删除；`last_sync_count` 与已绑定的最高版本 id 不变；
   `register --prune` 被拒绝。
+- AC-29 悬空绑定自愈：旧记录被 prune 删除后重跑 `bind-skills --apply`，剔除并打印
+  `removed dangling id <id>`，绑定列表收敛为四个最高版本 id，不随重跑次数增长。
+- AC-30 绑定感知的 prune 守卫：`sync --prune`（dry-run 与 `--apply`）发现 agent 仍绑定将被删除的
+  旧记录时以 `sync --prune refused` 非零退出并列出 `agent=id`，不调用 prune、不触发 sync；按
+  `sync --apply` → `bind-skills --apply` → `sync --apply --prune` 顺序执行后绑定无悬空。
 
 自动化回归：`make verify` 运行 `tests/acceptance.sh`，用本地 agenthub 替身覆盖上述可离线断言；
 `.github/workflows/ci.yml` 在 push 与 pull request 上执行同一条命令。`make verify-docker` 可选地

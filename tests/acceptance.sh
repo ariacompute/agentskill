@@ -207,6 +207,34 @@ for readme in ("README.md", "README_cn.md"):
 PY
 then ok "AC-2..AC-4 registry + manual format + tool whitelist order + D1/D2/D3 guards"; else bad "AC-2..AC-4 registry + manual format + tool whitelist order + D1/D2/D3 guards"; fi
 
+# H1: every documented upgrade path must import new records before rebinding,
+# and rebind before prune (otherwise agent bindings dangle on deleted records).
+if python3 - "$ROOT" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+patterns = [r"sync --apply(?! --prune)", r"bind-skills --apply",
+            r"sync --apply --prune", r"pull --apply"]
+
+def section(path, start, end=None):
+    text = (root / path).read_text(encoding="utf-8")
+    i = text.index(start)
+    return text[i:text.index(end, i)] if end else text[i:]
+
+cases = [
+    ("releasenotes.md §15", section("releasenotes.md", "## 15.", "## 16.")),
+    ("releasenotes_cn.md §15", section("releasenotes_cn.md", "## 十五、", "## 十六、")),
+    ("task.md risk 7", section("task.md", "7. **agenthub 侧旧版本记录残留", "## 5.")),
+    ("AGENTS.md commands", section("AGENTS.md", "## 常用命令", "`--via host`")),
+]
+for label, text in cases:
+    pos = -1
+    for pat in patterns:
+        m = re.search(pat, text[pos + 1:])
+        assert m, (label, pat)
+        pos = pos + 1 + m.start()
+PY
+then ok "H1 documented migration order (import -> rebind -> prune -> pull)"; else bad "H1 documented migration order"; fi
+
 # --- finding 4 / 3 and N1 / N6: guards, deprecation, clean help -------------
 if AGENTHUB_FILES_DIR=/tmp/other AGENTHUB_SKILL_NAMESPACE=other "$SCRIPT" install >"$TMP/guard" 2>&1; then
     bad "AC-18 install URL prefix mismatch rejected"
@@ -362,6 +390,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/resources/agent-1":
             self.send_json(200, {"name": "demo-agent", "kind_config": {
                 "agent": {"skills": st.get("agent_skills", [])}}})
+            return
+        if path.startswith("/api/resources/") and "/" not in path[len("/api/resources/"):]:
+            rid = path[len("/api/resources/"):]
+            if rid == "agent-1" or any(r["id"] == rid for r in skill_rows()):
+                self.send_json(200, {"id": rid, "name": rid})
+            else:
+                self.send_json(404, {"error": "not found"})
             return
         if path.startswith("/api/resources/") and path.endswith("/manual"):
             rid = path.split("/")[3]
@@ -900,30 +935,71 @@ else
     bad "R2 unapproved records do not false-alarm"
 fi
 
-# --- R3: resources:read-only identity without sources:manage ---------------
+# --- R3': resources:read-only identity without sources:manage must fail closed
 set_state 'statuses={}' 'deny_sources=true' \
     'removed=["fault-scoping","joint-diagnosis","report-draft","knowledge-qa"]'
 if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key AGENTSKILL_SKILLS_DIR="$TMP/r3-key-dest" \
     "$SCRIPT" pull --via host --apply >"$TMP/r3-key" 2>&1; then
-    expect_contains "$TMP/r3-key" "resources:read-only identity" "R3 read-only key gets actionable warning"
-    expect_absent "$TMP/r3-key" "sources:manage required" "R3 no hard failure from missing sources:manage"
+    bad "R3' read-only key fails closed on source lookup 403"
 else
-    bad "R3 read-only key gets actionable warning"
+    expect_contains "$TMP/r3-key" "cannot inspect registry source" "R3' read-only key fails closed on source lookup 403"
+    expect_contains "$TMP/r3-key" "owner session" "R3' 403 diagnostic points to owner session"
+    expect_absent "$TMP/r3-key" "sources:manage required" "R3' no raw sources:manage error"
+fi
+if [ ! -d "$TMP/r3-key-dest" ]; then
+    ok "R3' 403 writes no skill directories"
+else
+    bad "R3' 403 writes no skill directories"
 fi
 if AGENTHUB_URL="$HUB" AGENTHUB_API_KEY=test-key \
     AGENTHUB_EMAIL=owner@example.com AGENTHUB_PASSWORD=owner-pass \
     AGENTSKILL_SKILLS_DIR="$TMP/r3-owner-dest" \
     "$SCRIPT" pull --via host --apply >"$TMP/r3-owner" 2>&1; then
-    expect_absent "$TMP/r3-owner" "sources:manage" "R3 owner session never calls sources:manage on empty listing"
+    expect_absent "$TMP/r3-owner" "sources:manage" "R3' owner session never calls sources:manage on empty listing"
 else
-    bad "R3 owner session never calls sources:manage on empty listing"
+    bad "R3' owner session never calls sources:manage on empty listing"
 fi
 set_state 'deny_sources=false' 'removed=[]' 'record_version="1.0.0"'
 
-# --- P1..P5: sync --prune delegates catalogue cleanup to agenthub ----------
+# --- H3 / H1 / H2 / P1..P6: bind-aware prune, safe order, dangling repair ---
+# H3/H1: unsafe "rebind before import" order — the catalogue still has only
+# 1.2.0 records while the payload declares 1.3.0, so prune would delete the
+# bound 1.2.0 records even though they are the current highest in the catalogue.
+set_state 'record_version="1.2.0"' 'extra_records=[]' 'deleted_ids=[]' 'prune_calls=0' \
+    'agent_skills=["skill-fault-scoping","skill-joint-diagnosis","skill-report-draft","skill-knowledge-qa"]'
+if run_hub sync --apply --prune >"$TMP/prune-guard-old" 2>&1; then
+    bad "H3 refuses prune before new-version records are imported"
+else
+    expect_contains "$TMP/prune-guard-old" "sync --prune refused" "H3 refuses prune before new-version records are imported"
+    expect_contains "$TMP/prune-guard-old" "demo-agent=skill-fault-scoping" "H3 names bound old-version record"
+fi
+
 set_state 'record_version="1.3.0"' 'deleted_ids=[]' 'prune_calls=0' 'prune_fail=false' \
     'agent_skills=["skill-0000000000000000"]' \
     'extra_records=[{"name":"joint-diagnosis","id":"skill-0000000000000000","version":"1.2.0"},{"name":"report-draft","id":"skill-ffffffffffffffff","version":"1.2.0"}]'
+# H3: an agent still binds a superseded id -> both dry-run and --apply refuse.
+if run_hub sync --prune >"$TMP/prune-guard-dry" 2>&1; then
+    bad "H3 sync --prune dry-run refuses bound superseded id"
+else
+    expect_contains "$TMP/prune-guard-dry" "sync --prune refused" "H3 sync --prune dry-run refuses bound superseded id"
+    expect_contains "$TMP/prune-guard-dry" "demo-agent=skill-0000000000000000" "H3 dry-run names the offending binding"
+fi
+if run_hub sync --apply --prune >"$TMP/prune-guard-apply" 2>&1; then
+    bad "H3 sync --apply --prune refuses bound superseded id"
+else
+    expect_contains "$TMP/prune-guard-apply" "sync --prune refused" "H3 sync --apply --prune refuses bound superseded id"
+    expect_contains "$TMP/prune-guard-apply" "bind-skills --apply" "H3 refusal explains how to rebind"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+assert st["prune_calls"] == 0 and st["deleted_ids"] == [], st
+assert st["sources"][0]["last_sync_count"] == 4, st
+PY
+    then ok "H3 refusal deletes nothing and does not sync"; else bad "H3 refusal deletes nothing and does not sync"; fi
+fi
+
+# P1: with safe bindings, dry-run prints both requests without calling prune.
+set_state 'agent_skills=["skill-fault-scoping","skill-joint-diagnosis","skill-report-draft","skill-knowledge-qa"]'
 if run_hub sync --prune >"$TMP/prune-dry" 2>&1; then
     expect_contains "$TMP/prune-dry" "[dry-run] POST $HUB/api/registry-sources/src-1/sync" "P1 sync --prune dry-run prints sync"
     expect_contains "$TMP/prune-dry" "[dry-run] POST $HUB/api/registry-sources/src-1/prune" "P1 sync --prune dry-run prints prune"
@@ -935,8 +1011,15 @@ PY
 else
     bad "P1 sync --prune dry-run"
 fi
-# Rebind before pruning: prune does not rewrite agent bindings, so removing
-# superseded ids while the old records still exist is the safe order.
+
+# H1: safe migration order is sync --apply -> bind-skills --apply ->
+# sync --apply --prune -> pull --apply (rebind AFTER importing new records).
+set_state 'agent_skills=["skill-0000000000000000"]'
+if run_hub sync --apply >"$TMP/migration-sync" 2>&1; then
+    expect_contains "$TMP/migration-sync" "sync status=completed" "H1 step 1 imports new records"
+else
+    bad "H1 step 1 sync --apply"
+fi
 if run_hub bind-skills --apply >"$TMP/prune-bind" 2>&1; then
     if python3 - "$TMP/state.json" <<'PY'
 import json, sys
@@ -944,9 +1027,9 @@ ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
 want = {"skill-" + n for n in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")}
 assert len(ids) == 4 and set(ids) == want, ids
 PY
-    then ok "P2 bind-skills --apply before prune drops superseded ids"; else bad "P2 bind-skills --apply before prune drops superseded ids"; fi
+    then ok "H1 step 2 bind-skills --apply after sync drops superseded ids"; else bad "H1 step 2 bind-skills --apply after sync drops superseded ids"; fi
 else
-    bad "P2 bind-skills --apply before prune"
+    bad "H1 step 2 bind-skills --apply after sync"
 fi
 if run_hub sync --apply --prune >"$TMP/prune-apply" 2>&1; then
     expect_contains "$TMP/prune-apply" "sync status=completed" "P3 sync --apply --prune runs sync"
@@ -993,6 +1076,22 @@ if "$SCRIPT" register --prune >"$TMP/prune-invalid" 2>&1; then
     bad "P6 --prune rejected on register"
 else
     expect_contains "$TMP/prune-invalid" "--prune is only valid for sync or pull" "P6 --prune rejected on register"
+fi
+
+# H2: dangling ids (already deleted records) are removed, not accumulated.
+set_state 'agent_skills=["skill-0000000000000000","skill-ffffffffffffffff","skill-fault-scoping","skill-joint-diagnosis","skill-report-draft","skill-knowledge-qa"]'
+if run_hub bind-skills --apply >"$TMP/h2-bind" 2>&1; then
+    expect_contains "$TMP/h2-bind" "removed dangling id skill-0000000000000000" "H2 reports first dangling id"
+    expect_contains "$TMP/h2-bind" "removed dangling id skill-ffffffffffffffff" "H2 reports second dangling id"
+    if python3 - "$TMP/state.json" <<'PY'
+import json, sys
+ids = json.load(open(sys.argv[1], encoding="utf-8"))["agent_skills"]
+want = {"skill-" + n for n in ("fault-scoping", "joint-diagnosis", "report-draft", "knowledge-qa")}
+assert len(ids) == 4 and set(ids) == want, ids
+PY
+    then ok "H2 bind self-heals dangling ids without growing the list"; else bad "H2 bind self-heals dangling ids without growing the list"; fi
+else
+    bad "H2 bind-skills --apply repairs dangling ids"
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

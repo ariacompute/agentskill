@@ -58,7 +58,8 @@
 | T17 | 修复 v6 发现 C1 – C5 | 完成 | 手册升至 1.1.1：去掉无工具支撑的链路追踪、改用 AgentMem `verdict` 词汇、步骤改能力名并加映射表、预算注明不含步骤数；`requirements.md` SK-1.8 / `AGENTS.md` 回写行为约束；静态守卫补断言，`make verify` 66/66 |
 | T18 | 修复 v8 发现 F1 – F6 | 完成 | 载荷与手册升至 1.2.0；两份发布说明改写并新增迁移说明；`task.md` 刷新基线与 §3 过期数字；`pull` 严格校验 front matter 并区分诊断、全部失败时非零退出；验收补 `description` 相等与畸形 front matter 矩阵，`make verify` 88/88 |
 | T19 | 修复 v9 发现 G1 – G3 与残留 D1 – D3、R1 – R3 | 完成 | 手册与载荷升至 1.3.0；`pull`/`bind-skills` 按最高语义化版本解析同名记录并替换旧绑定、按技能计数；运行时 front matter 恰好两键；`pull`/`bind` 守卫去 `AGENTHUB_FILES_DIR` 依赖；空列表守卫区分策展/删除/非 owner 且不需 `sources:manage`；验收补 D1 映射表集合、D2 示例与载荷一致、D3 措辞守卫及重复版本/策展/403 矩阵，`make verify` 112/112 |
-| T20 | `sync --prune` 对接 agenthub 源清理接口 | 完成 | agenthub 新增 `POST /api/registry-sources/{id}/prune`（`sources:manage`，按 `(namespace, name, version)` 仅删源有且上游已无的记录，fail-closed 不改 `last_sync_count`）；`sync --prune` 在成功 sync 后调用 prune 并打印 `pruned N record(s)` 与删除 id，仅 `sync`/`pull` 允许 `--prune`；验收替身/测试覆盖 dry-run、成功、幂等、502 失败与先重绑后清理顺序，`make verify` 126/126 |
+| T20 | `sync --prune` 对接 agenthub 源清理接口 | 完成 | agenthub 新增 `POST /api/registry-sources/{id}/prune`（`sources:manage`，按 `(namespace, name, version)` 仅删源有且上游已无的记录，fail-closed 不改 `last_sync_count`）；`sync --prune` 在成功 sync 后调用 prune 并打印 `pruned N record(s)` 与删除 id，仅 `sync`/`pull` 允许 `--prune`；验收替身/测试覆盖 dry-run、成功、幂等、502 失败与安全迁移顺序，`make verify` 126/126 |
+| T21 | 修复 v10 发现 H1 / H2 / H3 / R3′ | 完成 | 两份发布说明与 `task.md` 风险 7 的迁移顺序改为 `sync --apply` → `bind-skills --apply` → `sync --apply --prune` → `pull --apply`（H1）；`sync --prune` 调用前检查 agent 绑定，拒绝删除仍被绑定的旧记录（H3）；`bind-skills` 剔除并打印已不存在的悬空 id（H2）；非 owner 身份源查询 403 时 `pull` 非零退出（R3′）；验收替身补资源存在性探测与 14 项新断言，`make verify` 140/140 |
 
 ## 3. 验证记录（2026-12-14）
 
@@ -136,10 +137,18 @@ v9 修复验证（2026-12-23）：
 源清理对接验证（2026-12-23）：
 
 - `make verify`：126/126 通过（原 112 项 + 14 项新增断言）：`sync --prune` dry-run 打印
-  `[dry-run] POST …/prune` 且不调用接口；`bind-skills --apply` 在旧记录仍存在时替换旧版本绑定；
-  `sync --apply --prune` 打印 `pruned 2 record(s)` 与删除 id、不改 `last_sync_count` 与 agent
-  绑定，重复执行 `pruned 0 record(s)`；prune 返回 502 时非零退出并报
+  `[dry-run] POST …/prune` 且不调用接口；`sync --apply` 导入新记录后 `bind-skills --apply`
+  替换旧版本绑定；`sync --apply --prune` 打印 `pruned 2 record(s)` 与删除 id、不改
+  `last_sync_count` 与 agent 绑定，重复执行 `pruned 0 record(s)`；prune 返回 502 时非零退出并报
   `prune registry source: HTTP 502`，不再删除；`register --prune` 被拒绝。
+
+v10 修复复测（2026-12-23）：
+
+- `make verify`：140/140 通过（原 126 项 + 14 项新增断言）：H3 绑定守卫在 dry-run 与 `--apply`
+  两侧均拒绝删除仍被 agent 绑定的旧记录且不调用 prune；H1 顺序 `sync --apply` →
+  `bind-skills --apply` → `sync --apply --prune` 后绑定不悬空；H2 删记录后重跑
+  `bind-skills --apply` 打印 `removed dangling id …` 并把绑定收敛回 4 个新 id；R3′ 非 owner 身份
+  源查询 403 时非零退出并提示改用 owner 会话，不落盘任何目录。
 
 ## 4. 未完成与风险
 
@@ -156,9 +165,11 @@ v9 修复验证（2026-12-23）：
    目录会判为 `skip-unrecorded`，需从备份恢复或 `pull --apply --force` 收编（README 已提示）。
 7. **agenthub 侧旧版本记录残留（已提供清理路径）**：版本递增在 agenthub 目录留下
    `(namespace, name, version)` 不同的多条记录；`pull`/`bind-skills` 按最高版本解析并忽略旧记录，
-   新版 agenthub 提供 `POST /api/registry-sources/{id}/prune`，可先 `bind-skills --apply` 再
-   `sync --apply --prune` 清理源有旧记录（prune 不改写 agent 绑定，且空载荷/截断/上游故障
-   fail-closed）；旧版 agenthub 无该端点时仍需策展人手工下线（发布说明 §14 / §15 已写明）。
+   新版 agenthub 提供 `POST /api/registry-sources/{id}/prune`。升级必须按
+   `sync --apply`（导入新记录）→ `bind-skills --apply`（重绑到新 id，必须在导入之后、清理之前）→
+   `sync --apply --prune` → `pull --apply` 执行；`sync --prune` 会拒绝删除仍被 agent 绑定的
+   旧记录，`bind-skills` 会剔除已不存在的悬空 id，且空载荷/截断/上游故障 fail-closed；旧版
+   agenthub 无该端点时仍需策展人手工下线（发布说明 §14 / §15 / §16 已写明）。
 
 ## 5. 变更记录
 
@@ -175,4 +186,5 @@ v9 修复验证（2026-12-23）：
 | 2026-12-21 | v1.1.1 修复 v6 发现 C1 – C5：手册删除链路追踪关联（无输入契约与取数工具）、`completeness=unknown` 改为 AgentMem `check_answerable` 的 `verdict` 词汇（`partial`/`insufficient`）、步骤工具名改能力名并补「能力与工具映射」表、查询预算注明「工具调用次数，不含步骤数」；`requirements.md` 新增 SK-1.8 并将行为约束回写 `AGENTS.md`；静态守卫补断言，版本与基线同步 |
 | 2026-12-22 | v1.2.0 修复 v8 发现 F1 – F6：载荷与四份手册版本升至 1.2.0；两份发布说明修订「无 front matter」描述并新增格式变更节、Breaking changes 与迁移步骤（手册与脚本必须同时升级）；`AGENTS.md` 变更检查清单与离线守卫、`requirements.md` SK-1.5/SK-2.2/SK-4.3/AC-3/AC-24 同步；`pull` 严格解析 front matter，校验 `name`/`description` 与记录版本，给出可区分诊断并在全部失败时非零退出；验收补 `description == 载荷`、严格 YAML 标量校验与畸形 front matter 对抗矩阵，`make verify` 88/88；`task.md` §1 基线表与 §3 过期数字刷新 |
 | 2026-12-23 | v1.3.0 修复 v9 发现 G1 – G3 与残留 D1 – D3、R1 – R3：手册与载荷升至 1.3.0、映射表措辞改为允许工具全集按需选用（D3）；`pull`/`bind-skills` 按最高语义化版本解析同名记录、点名忽略旧记录并替换旧绑定，汇总按技能计数（G1/G3）；运行时 front matter 恰好两键（G2）；`pull`/`bind` 守卫去 `AGENTHUB_FILES_DIR` 依赖（R1）；空列表守卫区分策展/删除/非 owner 且不需 `sources:manage`（R2/R3）；验收与 `AGENTS.md` 离线守卫补 D1 映射表集合、D2 README 示例与载荷一致断言，`make verify` 112/112；两份发布说明与 `task.md` 基线同步 |
-| 2026-12-23 | `sync --prune` 对接 agenthub `POST /api/registry-sources/{id}/prune`；验收替身与测试覆盖 dry-run/成功/幂等/502/先重绑后清理，`make verify` 126/126；两份 README、两份发布说明、`AGENTS.md`、`requirements.md`、`task.md` 同步删除「无清理接口」表述并写明升级顺序 |
+| 2026-12-23 | `sync --prune` 对接 agenthub `POST /api/registry-sources/{id}/prune`；验收替身与测试覆盖 dry-run/成功/幂等/502/安全迁移顺序，`make verify` 126/126；两份 README、两份发布说明、`AGENTS.md`、`requirements.md`、`task.md` 同步删除「无清理接口」表述并写明升级顺序 |
+| 2026-12-23 | 修复 v10 评估 H1 / H2 / H3 / R3′：修正发布说明与风险 7 的迁移顺序（`sync --apply` → `bind-skills --apply` → `sync --apply --prune` → `pull --apply`）；`sync --prune` 调用前校验 agent 绑定并拒绝删除仍被绑定的旧记录；`bind-skills` 剔除悬空 id；非 owner 源查询 403 时 `pull` 非零退出；验收替身补 `GET /api/resources/{id}` 探测与 14 项断言，`make verify` 140/140 |

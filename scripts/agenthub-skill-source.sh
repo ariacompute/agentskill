@@ -35,15 +35,18 @@ Subcommands:
   install        copy skills/ into the agenthub container so file:// endpoints resolve
   register       create or update the kind=skill registry source on agenthub
   sync           run one sync of that source, importing the skill records (with --prune,
-                 also retire source-owned records absent from the updated upstream payload)
+                 also retire source-owned records absent from the updated upstream payload,
+                 after verifying no agent binding would be left dangling)
   pull           fetch each synced skill manual and write it into the agent's skill dir
-  bind-skills   print (and with --apply, PUT) an agent record binding the four skills
+  bind-skills    print (and with --apply, PUT) an agent record binding the four skills,
+                 replacing superseded and dangling ids
 
 Options:
   --apply                 actually perform writes; without it every subcommand is a dry run
   --via container|host    pull destination: the agent container (default) or the host directory
   --force                 overwrite a skill whose local bytes drifted from the manifest
-  --prune                 sync: delete stale source-owned catalogue records;
+  --prune                 sync: delete stale source-owned catalogue records (refuses if an
+                          agent still binds a record that would be deleted);
                           pull: delete skill directories the source no longer lists
   --hub-url URL           agenthub base URL (default $AGENTHUB_URL or http://localhost:3500)
   --namespace NAME        registry namespace for the source and its records (default agentskill)
@@ -419,12 +422,74 @@ for s in json.load(sys.stdin).get("sources") or []:
 ' "$NAMESPACE" "$SOURCE_NAME"
 }
 
+# Prune never rewrites agent bindings, so deleting a record whose
+# (namespace, name, version) is absent from the upstream payload while an agent
+# still binds its id would leave a dangling 404 reference (H3). Compare every
+# agent's bindings against the payload keys before calling prune (dry-run
+# included), so the operator can import and rebind first rather than silently
+# breaking the agent. Basing this on the payload (not on today's highest
+# version in the catalogue) also catches the unsafe "rebind before import"
+# order, where only old-version records exist in the catalogue yet.
+check_prune_bindings() {
+    local all="$TMP_DIR/prune-skills.tsv"
+    local agents="$TMP_DIR/prune-agents.tsv" bindings="$TMP_DIR/prune-bindings.jsonl"
+    list_resources "$all" "kind=skill&namespace=$NAMESPACE"
+
+    list_resources "$agents" "kind=agent"
+    : >"$bindings"
+    local name agent_id
+    while IFS=$'\t' read -r name agent_id _; do
+        [ -n "$agent_id" ] || continue
+        api_call GET "/api/resources/$agent_id"
+        require_ok "read agent $name"
+        printf '%s\n' "$last_body" >>"$bindings"
+    done <"$agents"
+
+    python3 - "$all" "$bindings" "$COOKIE_JAR" "$NAMESPACE" "$REGISTRY_FILE" <<'PY'
+import json, sys
+all_path, bindings_path, cookie, namespace, registry_path = sys.argv[1:6]
+payload = json.load(open(registry_path, encoding="utf-8"))
+keep = {(s.get("name", ""), str(s.get("version", ""))) for s in payload.get("skills") or []}
+visible = {}
+with open(all_path, encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 3 and parts[0] and parts[1]:
+            visible[parts[1]] = (parts[0], parts[2])
+doomed = {rid for rid, key in visible.items() if key not in keep}
+at_risk = []
+unseen = []
+with open(bindings_path, encoding="utf-8") as fh:
+    for line in fh:
+        line = line.strip()
+        if not line:
+            continue
+        agent = json.loads(line)
+        rid_list = ((agent.get("kind_config") or {}).get("agent") or {}).get("skills") or []
+        for rid in rid_list:
+            if rid in doomed:
+                at_risk.append("%s=%s" % (agent.get("name", "?"), rid))
+            elif rid not in visible:
+                unseen.append("%s=%s" % (agent.get("name", "?"), rid))
+# A non-owner identity cannot see restricted records; a bound id it cannot see
+# is not proof that prune is safe.
+if not cookie and unseen:
+    raise SystemExit("cannot verify prune safety: non-owner identity cannot see agent binding(s) %s in namespace %s; rerun with AGENTHUB_EMAIL/AGENTHUB_PASSWORD for an owner session" % (", ".join(unseen), namespace))
+if at_risk:
+    raise SystemExit("sync --prune refused: agent binding(s) still point at record(s) that prune would delete: %s; run 'sync --apply' to import the new records, then 'bind-skills --apply' to rebind before pruning" % ", ".join(at_risk))
+PY
+}
+
 cmd_sync() {
     check_payload_url_consistency
     ensure_auth
     local id
     id=$(find_source_id)
     [ -n "$id" ] || die "source $NAMESPACE/$SOURCE_NAME is not registered; run register --apply first"
+    if [ "$PRUNE" -eq 1 ]; then
+        TMP_DIR="$(mktemp -d)"
+        check_prune_bindings
+    fi
     if [ "$APPLY" -ne 1 ]; then
         note "[dry-run] POST $HUB_URL/api/registry-sources/$id/sync"
         note "would import the records listed in $REGISTRY_FILE"
@@ -490,6 +555,8 @@ skill_file_sha() {
 # identity cannot see restricted records. Only (c) needs the registry source's
 # last_sync_count; checking it unconditionally required sources:manage (beyond
 # pull's documented resources:read) and false-alarmed after curation (R2/R3).
+# If that lookup is denied, fail closed: an empty listing must never equal
+# success for an identity that cannot confirm the source state (R3').
 check_empty_listing() {
     local all_listing="$1"
     if [ -s "$all_listing" ]; then
@@ -502,9 +569,7 @@ check_empty_listing() {
     fi
     api_call GET "/api/registry-sources?namespace=$NAMESPACE"
     if [ "$last_status" != "200" ]; then
-        printf 'warning: cannot inspect registry source %s/%s to verify an empty listing (HTTP %s); a resources:read-only identity cannot see restricted records, so if synced skills are expected run pull with AGENTHUB_EMAIL/AGENTHUB_PASSWORD for an owner session\n' \
-            "$NAMESPACE" "$SOURCE_NAME" "$last_status" >&2
-        return 0
+        die "cannot inspect registry source $NAMESPACE/$SOURCE_NAME to verify an empty listing (HTTP $last_status); a resources:read-only identity cannot confirm whether synced skills exist, so rerun pull with AGENTHUB_EMAIL/AGENTHUB_PASSWORD for an owner session instead of treating an empty listing as success"
     fi
     local count
     count=$(printf '%s' "$last_body" | python3 -c '
@@ -812,9 +877,12 @@ cmd_bind() {
     check_payload_url_consistency namespace
     ensure_auth
     TMP_DIR="$(mktemp -d)"
-    local skills="$TMP_DIR/skills.tsv" selected="$TMP_DIR/selected.tsv"
+    local skills="$TMP_DIR/skills.tsv" selected="$TMP_DIR/selected.tsv" all_skills="$TMP_DIR/all-skills.tsv"
     list_resources "$skills" "kind=skill&namespace=$NAMESPACE&status=approved"
     select_latest_records "$skills" "$selected" "$TMP_DIR/ignored.log"
+    # All visible skills (not just this namespace/approved) are candidates for
+    # detecting ids that no longer exist at all (H2).
+    list_resources "$all_skills" "kind=skill"
 
     local agents="$TMP_DIR/agents.tsv" agent_id=""
     list_resources "$agents" "kind=agent"
@@ -829,10 +897,11 @@ cmd_bind() {
     require_ok "read agent $TARGET_AGENT"
     printf '%s' "$last_body" >"$TMP_DIR/agent.json"
 
-    local payload="$TMP_DIR/agent.bound.json"
-    python3 - "$skills" "$selected" "$TMP_DIR/agent.json" "$REGISTRY_FILE" "$payload" <<'PY'
+    local context="$TMP_DIR/bind-context.json" unknown="$TMP_DIR/bind-unknown.ids"
+    local confirmed="$TMP_DIR/bind-confirmed.ids" payload="$TMP_DIR/agent.bound.json"
+    python3 - "$skills" "$selected" "$all_skills" "$TMP_DIR/agent.json" "$REGISTRY_FILE" "$context" "$unknown" <<'PY'
 import json, sys
-skills_path, selected_path, agent_path, registry_path, out_path = sys.argv[1:6]
+skills_path, selected_path, all_path, agent_path, registry_path, ctx_path, unknown_path = sys.argv[1:8]
 wanted = [s["name"] for s in json.load(open(registry_path, encoding="utf-8"))["skills"]]
 by_name = {}
 with open(selected_path, encoding="utf-8") as fh:
@@ -846,22 +915,60 @@ with open(skills_path, encoding="utf-8") as fh:
         parts = line.rstrip("\n").split("\t")
         if len(parts) >= 2 and parts[0] in by_name and parts[1] != by_name[parts[0]]:
             superseded.add(parts[1])
+existing = set()
+with open(all_path, encoding="utf-8") as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 2 and parts[1]:
+            existing.add(parts[1])
 missing = [name for name in wanted if name not in by_name]
 if missing:
     raise SystemExit("skills not synced yet: " + ", ".join(missing))
 agent = json.load(open(agent_path, encoding="utf-8"))
-cfg = agent.get("kind_config") or {}
-agent_cfg = cfg.get("agent") or {}
-bound = [rid for rid in (agent_cfg.get("skills") or []) if rid not in superseded]
-for name in wanted:
-    rid = by_name[name]
+bound = ((agent.get("kind_config") or {}).get("agent") or {}).get("skills") or []
+json.dump({"agent": agent, "bound": bound, "superseded": sorted(superseded),
+           "existing": sorted(existing), "by_name": by_name, "wanted": wanted},
+          open(ctx_path, "w", encoding="utf-8"), ensure_ascii=False)
+with open(unknown_path, "w", encoding="utf-8") as fh:
+    for rid in dict.fromkeys(rid for rid in bound if rid not in superseded and rid not in existing):
+        fh.write(rid + "\n")
+PY
+    # A bound id absent from the listing may still exist elsewhere (different
+    # namespace or visibility). Probe it before treating it as dangling (H2).
+    : >"$confirmed"
+    if [ -s "$unknown" ]; then
+        while IFS= read -r rid; do
+            [ -n "$rid" ] || continue
+            api_call GET "/api/resources/$rid"
+            if [ "$last_status" = "200" ]; then
+                printf '%s\n' "$rid" >>"$confirmed"
+            elif [ "$last_status" != "404" ]; then
+                die "check bound resource $rid: HTTP $last_status $last_body"
+            fi
+        done <"$unknown"
+    fi
+    python3 - "$context" "$confirmed" "$payload" <<'PY'
+import json, sys
+ctx = json.load(open(sys.argv[1], encoding="utf-8"))
+confirmed = {line.strip() for line in open(sys.argv[2], encoding="utf-8") if line.strip()}
+superseded = set(ctx["superseded"])
+existing = set(ctx["existing"]) | confirmed
+dangling = [rid for rid in ctx["bound"] if rid not in existing and rid not in superseded]
+for rid in dict.fromkeys(dangling):
+    print("removed dangling id %s" % rid)
+bound = [rid for rid in ctx["bound"] if rid not in superseded and rid not in dangling]
+for name in ctx["wanted"]:
+    rid = ctx["by_name"][name]
     if rid not in bound:
         bound.append(rid)
+agent = ctx["agent"]
+cfg = agent.get("kind_config") or {}
+agent_cfg = cfg.get("agent") or {}
 agent_cfg["skills"] = bound
 cfg["agent"] = agent_cfg
 agent["kind_config"] = cfg
-json.dump(agent, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print("agent=%s binds=%s" % (agent.get("name"), ",".join(wanted)))
+json.dump(agent, open(sys.argv[3], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print("agent=%s binds=%s" % (agent.get("name"), ",".join(ctx["wanted"])))
 PY
 
     note "PUT $HUB_URL/api/resources/$agent_id"

@@ -91,8 +91,8 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 - 已批准列表为空时，先复查不带 status 的可见记录：有可见但未批准的记录（策展）时告警并返回；
   owner 会话可见全部记录，因此仍为空表示记录已被策展删除/下线、`last_sync_count` 已陈旧，同样
   告警而不报错。仅非 owner 身份（API key）检查注册源 `last_sync_count`：大于 0 时非零退出；
-  源查询被 403 拒绝时打印可操作告警提示改用 owner 会话，不再额外要求超出 `resources:read` 的
-  `sources:manage`。
+  源查询被 403 拒绝时也以非零退出并提示改用 owner 会话，不再额外要求超出 `resources:read` 的
+  `sources:manage`，也绝不把空列表当作成功（见第十六节 R3′）。
 - 逐条 `GET /api/resources/{id}/manual`；非 200 一律跳过并打印 HTTP 状态。404 表示该记录没有
   可读手册，或镜像尚未包含该路由。
 - 写盘前校验：名称是安全 slug、存在 front matter 时**恰好**含 `name` 与 `description` 两个键
@@ -146,8 +146,9 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 - **front matter 必须恰好两个键**（`v1.3.0`）：运行时现拒绝 `version:` 等额外键，与静态守卫及
   AC-3 一致。
 - **版本递增会在 agenthub 目录留下旧记录**（`v1.3.0`）：`pull` 与 `bind-skills` 现始终按最高
-  语义化版本解析；在支持 `POST /api/registry-sources/{id}/prune` 的 agenthub 上，先执行
-  `bind-skills --apply` 再执行 `sync --apply --prune` 即可下线旧记录。详见第十四、十五节。
+  语义化版本解析；在支持 `POST /api/registry-sources/{id}/prune` 的 agenthub 上，依次执行
+  `sync --apply` → `bind-skills --apply` → `sync --apply --prune`（重绑必须在导入新记录之后、
+  清理之前）即可下线旧记录。详见第十四、十五节。
 
 ## 九、前置与兼容性
 
@@ -159,10 +160,11 @@ API key 的 `IsOwner=false`，看不到新同步的 restricted 记录。`AGENTHU
 
 ## 十、验证
 
-本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（126 项，内置带身份语义的本地
+本版本 `make verify` 通过：`bash -n` 加 `tests/acceptance.sh`（140 项，内置带身份语义的本地
 agenthub 替身，覆盖离线守卫（7 行能力→工具映射表、README 与载荷一致、措辞）、URL/namespace
 守卫、尾斜杠规范化、弃用告警时序、替身的 namespace/status
-过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫、
+过滤与标题解析、restricted 可见性（API key 看不到记录、owner 会话可拉取与绑定）、空列表守卫
+（403 fail-closed）、文档迁移顺序、绑定感知的 prune 守卫、悬空绑定自愈、
 `register`/`sync` 登录失败回落、pull 的 front matter 校验矩阵（`name` 不符、缺 `description`、
 未加引号 YAML 分隔符、未闭合、旧格式版本门与全部失败非零退出），以及漂移、`--force`、
 `--prune`、未记录、摘要篡改与 404 分支）。
@@ -231,9 +233,10 @@ v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front 
 - **G1（P2）**：agenthub 去重键为 `(namespace, name, version)`，v1.2.0 强制升级后每个技能留下
   两条已批准记录，且按随机 ID 排序。`pull` 与 `bind-skills` 现按语义化版本最高者解析，点名日志
   `ignore superseded record <name> v<旧> (id …); using v<新> (id …)`，`bind-skills` 还会替换指向
-  旧版本记录的绑定。**迁移说明**：先执行 `bind-skills --apply`（在旧记录仍存在时替换绑定），
-  再执行 `sync --apply --prune` 经 agenthub 的 `POST /api/registry-sources/{id}/prune` 下线源有
-  的旧记录（见第十五节）；`pull` 侧最高版本解析仍作为纵深防御保留。
+  旧版本记录的绑定。**迁移说明**：先执行 `sync --apply` 导入新版本记录，再执行
+  `bind-skills --apply` 把绑定替换为新版本 id，最后执行 `sync --apply --prune` 经 agenthub 的
+  `POST /api/registry-sources/{id}/prune` 下线源有的旧记录（见第十五节）；`pull` 侧最高版本
+  解析仍作为纵深防御保留。
 - **G2（P3）**：运行时 front matter 校验现与静态守卫及 AC-3 一致，恰好要求 `name` 与
   `description` 两个键，额外键 fail-closed 并给出可区分诊断。
 - **G3（P3）**：`pull` 先按技能去重再生成计划，`pulled N skill(s)` 的 N 为技能数而非记录数；
@@ -245,7 +248,8 @@ v1.1.0 时四份手册的结构保持不变（当时的首行标题尚无 front 
   URL 的 namespace 段与当前 `$NAMESPACE` 一致。
 - **R2 / R3（P3）**：已批准列表为空时先查不带 status 的可见记录；策展未批准与 owner 会话下记录
   已删除/下线的情况均告警返回，不再因陈旧的 `last_sync_count` 误报。仅非 owner 身份检查
-  `last_sync_count`，403 时打印可操作告警而非额外要求 `sources:manage`。
+  `last_sync_count`；403 时以非零退出并给出改用 owner 会话的提示（见第十六节 R3′），而非额外
+  要求 `sources:manage` 或把空列表当作成功。
 
 ## 十五、`sync --prune` 对接 agenthub 源清理（2026-12-23）
 
@@ -257,8 +261,26 @@ agenthub 新增 `POST /api/registry-sources/{id}/prune`（`sources:manage`），
   `deleted_ids`。prune 返回 4xx/5xx 时命令以 `prune registry source: HTTP <status> <body>` 失败退出。
 - `--prune` 仅对 `sync` / `pull` 有效：`pull` 仍只删 manifest 记录而上游不再列出的本地目录；
   `sync` 则清理 agenthub 侧源有记录。
-- 1.2.0→1.3.0 升级的安全顺序：`bind-skills --apply`（旧记录仍在时替换绑定，因为 prune 不改写
-  agent 绑定）→ `sync --apply --prune` → `pull --apply`。上游故障、空载荷、截断或非法条目会让
-  agenthub 拒绝删除任何记录；`last_sync_count` 不变。
-- 验收替身与测试覆盖 dry-run、成功、幂等、502 失败、先重绑后清理顺序以及其他子命令拒绝
-  `--prune`；`make verify` 126/126。
+- 调用 prune 前（dry-run 同样），`sync --prune` 以 `registry/skills.json`（上游载荷）的
+  `(name, version)` 键为准，结合可见目录把 id 映射到键，再核对所有 agent 的
+  `kind_config.agent.skills`：若仍有绑定指向将被删除的记录，则以 `sync --prune refused` 拒绝并
+  列出 `agent=id`；这也能拦住「导入前就重绑」的错误顺序（此时目录里只有旧版本记录）。非 owner
+  身份看不到某个绑定 id 时同样 fail-closed。prune 本身不改写 agent 绑定。
+- 1.2.0→1.3.0 升级的安全顺序：`sync --apply`（导入新记录）→ `bind-skills --apply`（**在导入之后、
+  清理之前**重绑到新 id）→ `sync --apply --prune` → `pull --apply`。上游故障、空载荷、截断或非法
+  条目会让 agenthub 拒绝删除任何记录；`last_sync_count` 不变。
+- 验收替身与测试覆盖 dry-run、成功、幂等、502 失败、绑定守卫、悬空绑定修复、安全迁移顺序以及
+  其他子命令拒绝 `--prune`；`make verify` 140/140。
+
+## 十六、v10 完整度修复：H1 / H2 / H3 / R3′（2026-12-23）
+
+- **H1（P2）迁移顺序**：§15 与 `task.md` 风险 7 原先把 `bind-skills --apply` 写在导入新记录之前，
+  最高版本解析只能选中旧 id，随后的 prune 删除这些记录并让 agent 绑定指向 404。现统一为
+  `sync --apply` → `bind-skills --apply` → `sync --apply --prune` → `pull --apply`。
+- **H2（P3）悬空绑定**：`bind-skills` 现还会剔除目录中已不存在的绑定 id（列表查不到时用
+  `GET /api/resources/{id}` 探测），打印 `removed dangling id <id>`；在 prune 后重跑即可自愈，
+  不会在旧 id 旁继续追加新 id。
+- **H3（P3）绑定感知的 prune 守卫**：`sync --prune` 在仍有 agent 绑定指向将被删除的旧记录时直接
+  拒绝，使 H1 的不安全顺序无法再静默制造悬空绑定。
+- **R3′（P3）M1 守卫 fail-closed**：非 owner 身份的 `GET /api/registry-sources` 查询被 403 拒绝时，
+  `pull` 改为非零退出并提示改用 owner 会话，不再返回 0 且只打印一条告警。

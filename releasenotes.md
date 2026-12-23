@@ -109,8 +109,9 @@ fail rather than hiding a visibility error.
   session sees every record, so an empty listing means curated/deleted records
   and a stale `last_sync_count` — also a warning. Only a non-owner identity
   (API key) inspects `last_sync_count`: greater than zero exits non-zero; a 403
-  source lookup prints an actionable warning about using an owner session
-  instead of requiring `sources:manage` beyond `resources:read`.
+  source lookup also exits non-zero with an actionable message about rerunning
+  with an owner session, instead of requiring `sources:manage` beyond
+  `resources:read` or reporting an empty listing as success.
 - Fetches each manual through `GET /api/resources/{id}/manual`; any non-200
   answer skips that skill and prints the HTTP status. A 404 means the record has
   no readable manual, or the image predates the route.
@@ -182,8 +183,9 @@ measured digests and open items.
   rejects extra keys such as `version:`, matching the static guard and AC-3.
 - **Version increments leave old records in the agenthub catalogue** (`v1.3.0`).
   `pull` and `bind-skills` now always select the highest semantic version; on an
-  agenthub with `POST /api/registry-sources/{id}/prune`, run `bind-skills --apply`
-  then `sync --apply --prune` to retire superseded records. See §14 and §15.
+  agenthub with `POST /api/registry-sources/{id}/prune`, run `sync --apply`,
+  then `bind-skills --apply`, then `sync --apply --prune` to retire superseded
+  records (rebind only after the new records are imported, before prune). See §14 and §15.
 
 ## 9. Prerequisites and compatibility
 
@@ -198,13 +200,14 @@ measured digests and open items.
 
 ## 10. Verification
 
-`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (126
+`make verify` passes on this release: `bash -n` plus `tests/acceptance.sh` (140
 checks), a self-contained identity-aware mock-agenthub suite covering offline
 checks (including the canonical mapping table, README/payload parity and wording
 guards), the URL/namespace guards, trailing-slash normalisation,
 deprecation-warning timing, the mock's namespace/status filtering, restricted
 visibility (API key cannot see records; owner session can pull/bind them), the
-empty-listing guard, login-failure fallback for `register`/`sync`, the pull
+empty-listing guard (403 fail-closed), documented migration order, bind-aware
+prune guard, dangling-id repair, login-failure fallback for `register`/`sync`, the pull
 front-matter validation matrix (wrong `name`, missing `description`, unquoted YAML
 delimiter, unclosed block, legacy format and version gate, all-invalid non-zero exit),
 and the pull branches (drift, `--force`, `--prune`, unrecorded, tampered digests, 404).
@@ -294,8 +297,9 @@ the byte counts and sha256 baselines.
   upgrade left two approved records per skill, ordered by random-looking ID. `pull` and
   `bind-skills` now resolve each name to the highest semantic version, log
   `ignore superseded record <name> v<old> (id …); using v<new> (id …)`, and `bind-skills`
-  replaces stale old-version bindings. **Migration note**: run `bind-skills --apply` first, then
-  `sync --apply --prune` to retire superseded source-owned records via agenthub's
+  replaces stale old-version bindings. **Migration note**: run `sync --apply` to import the new
+  version records, then `bind-skills --apply` to rebind to their ids, then `sync --apply --prune`
+  to retire superseded source-owned records via agenthub's
   `POST /api/registry-sources/{id}/prune` (see §15); `pull` keeps highest-version resolution as
   defence in depth.
 - **G2 (P3)**: runtime front matter validation now enforces exactly `name` and `description`,
@@ -312,8 +316,9 @@ the byte counts and sha256 baselines.
   check only that payload URL namespace segments match `$NAMESPACE`.
 - **R2 / R3 (P3)**: an empty approved listing is first checked against the unfiltered visible
   listing. Curated/unapproved records and owner-session deletions return a warning instead of a
-  stale `last_sync_count` error. Only non-owner identities inspect `last_sync_count`, and a 403
-  prints an actionable warning instead of requiring `sources:manage` beyond `resources:read`.
+  stale `last_sync_count` error. Only non-owner identities inspect `last_sync_count`; a 403 fails
+  closed with an actionable message (see §16, R3′) rather than requiring `sources:manage` beyond
+  `resources:read` or treating an empty listing as success.
 
 ## 15. Source-scoped registry cleanup via `sync --prune` (2026-12-23)
 
@@ -327,9 +332,34 @@ adding a subcommand or automatic pruning:
   `prune registry source: HTTP <status> <body>`.
 - `--prune` is accepted only for `sync` and `pull`; on `pull` it still deletes stale local
   directories recorded in the manifest, while on `sync` it retires agenthub catalogue records.
-- Safe migration from a 1.2.0→1.3.0 upgrade: `bind-skills --apply` (rebind old-version ids while
-  the old records are still present, since prune does not rewrite agent bindings) →
+- Before calling prune (dry-run included), `sync --prune` compares every agent's
+  `kind_config.agent.skills` against the `(name, version)` keys in `registry/skills.json` (the
+  upstream payload), mapping ids via the visible catalogue. If any binding points at a record prune
+  would delete, it refuses with `sync --prune refused` and lists the offending `agent=id` pairs;
+  this also catches the unsafe "rebind before import" order, where only old-version records exist
+  in the catalogue. A non-owner identity that cannot see a bound id fails closed. Prune never
+  rewrites agent bindings itself.
+- Safe migration from a 1.2.0→1.3.0 upgrade: `sync --apply` (import the new records) →
+  `bind-skills --apply` (rebind to the new ids **after** import and **before** prune) →
   `sync --apply --prune` → `pull --apply`. Upstream failure, empty payload, truncation or a
   malformed entry makes agenthub refuse to delete anything; `last_sync_count` is unchanged.
-- Acceptance mock and tests cover dry-run, success, idempotence, 502 failure, rebind-before-prune
-  ordering and `--prune` rejection on other subcommands; `make verify` is 126/126.
+- Acceptance mock and tests cover dry-run, success, idempotence, 502 failure, binding guard,
+  dangling-id repair, safe migration order and `--prune` rejection on other subcommands;
+  `make verify` is 140/140.
+
+## 16. v10 completeness fixes: H1 / H2 / H3 / R3′ (2026-12-23)
+
+- **H1 (P2) migration order**: §15 and `task.md` risk 7 used to put `bind-skills --apply` before
+  importing the new records, so highest-version resolution rebound to the old ids and the following
+  prune deleted them, leaving agent bindings pointing at 404s. The documented order is now
+  `sync --apply` → `bind-skills --apply` → `sync --apply --prune` → `pull --apply`.
+- **H2 (P3) dangling bindings**: `bind-skills` now also removes bound ids that no longer exist in
+  the catalogue (probed with `GET /api/resources/{id}` when absent from listings), printing
+  `removed dangling id <id>`; rerunning it after a prune repairs the binding instead of appending
+  new ids next to stale ones.
+- **H3 (P3) bind-aware prune guard**: `sync --prune` refuses to prune while an agent binding still
+  references a superseded record, so the unsafe H1 order can no longer silently create dangling
+  bindings.
+- **R3′ (P3) M1 guard fail-closed**: when a non-owner identity's `GET /api/registry-sources`
+  lookup is denied (403), `pull` now exits non-zero with an owner-session hint instead of
+  returning 0 with an empty listing and only a warning.

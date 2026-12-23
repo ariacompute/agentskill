@@ -94,7 +94,7 @@ python3 -m http.server 8099 --bind 0.0.0.0  # 仅限内网
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
 ./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
-# 升级时可选（须在 bind-skills --apply 之后）：清理 agenthub 侧已失效的源有记录
+# 升级时：导入新记录 → 重绑 → 清理（sync --apply -> bind-skills --apply -> sync --apply --prune -> pull --apply）
 ./scripts/agenthub-skill-source.sh sync --apply --prune
 ```
 
@@ -211,11 +211,13 @@ description: <中文摘要，与 registry/skills.json 的 description 逐字一�
 
 `pull` 读取命名空间内已批准的 `kind=skill` 记录（每页 100 条），对同名技能只保留**语义化版本
 最高**的一条（agenthub 去重键是 `(namespace, name, version)`，版本递增会留下旧记录），点名日志
-记录被忽略的旧版本，再逐条取回手册并决定本地副本怎么处理。若要从 agenthub 侧一并下线旧记录，
-先执行 `bind-skills --apply`（让 agent 绑定指向最高版本 id），再执行 `sync --apply --prune`：
-agenthub 的 `POST /api/registry-sources/{id}/prune` 只删除该源导入、且当前上游载荷中已不存在的
-记录，空载荷/截断/上游故障一律拒绝，`last_sync_count` 与 agent 绑定均不变；`pull` 侧的最高版本
-解析仍作为纵深防御保留。
+记录被忽略的旧版本，再逐条取回手册并决定本地副本怎么处理。若要在升级时从 agenthub 侧一并下线
+旧记录，必须依次执行 `sync --apply`（导入新记录）→ `bind-skills --apply`（**导入之后、清理之前**
+重绑到最高版本 id）→ `sync --apply --prune`：agenthub 的
+`POST /api/registry-sources/{id}/prune` 只删除该源导入、且当前上游载荷中已不存在的记录，空载荷/
+截断/上游故障一律拒绝，`last_sync_count` 与 agent 绑定均不变；`sync --prune` 在仍有 agent 绑定
+指向将被删除的旧记录时会拒绝清理，`bind-skills` 还会剔除已不存在的悬空 id（使重跑可自愈而非
+累积）；`pull` 侧的最高版本解析仍作为纵深防御保留。
 
 | 本地状态 | 动作 |
 | --- | --- |
@@ -229,7 +231,8 @@ agenthub 的 `POST /api/registry-sources/{id}/prune` 只删除该源导入、且
 并正常返回；owner 会话可见全部记录，因此仍为空说明记录已被策展删除/下线、`last_sync_count`
 已陈旧，同样告警而不报错。仅非 owner 身份（`IsOwner=false` 的 API key）才检查注册源的
 `last_sync_count`：大于 0 时非零退出，而不是打印“nothing to pull”后返回 0；源查询被 403 拒绝时
-打印可操作告警提示改用 owner 会话，不再额外要求超出 `resources:read` 的 `sources:manage`。
+同样非零退出并提示改用 owner 会话，不再额外要求超出 `resources:read` 的 `sources:manage`，也绝不
+把空列表当作成功。
 
 写盘前，`pull` 会校验：安全 slug、front matter 存在时严格解析且**恰好**含 `name` 与
 `description` 两个键（`name` 等于技能名、`description` 非空；记录版本 ≥ 1.2.0 强制要求 front
@@ -285,14 +288,15 @@ matter，旧版本仅告警并接受）、正文首行以 `# ` 开头、UTF-8 �
 
 ## 🧪 验证
 
-`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（126 项，内置本地 agenthub 替身的自包含
+`make verify` 运行 `bash -n` 与 `tests/acceptance.sh`（140 项，内置本地 agenthub 替身的自包含
 验收套件），覆盖脚本语法、两份注册载荷、手册格式契约（四条记录、名称唯一、8–10 个编号步骤、
 单步不足 200 字、正文不超过 256 KiB、front matter 严格解析且 `name` 等于 slug、`description` 与
 载荷一致、7 行能力→工具映射表与 README 示例对齐）、pull 的 front matter 校验矩阵、URL/namespace
 守卫、尾斜杠规范化、restricted 可见性（API key 看不到 restricted 记录，owner 会话可拉取/绑定）、
-空列表守卫（策展删除/未批准/403 无 `sources:manage`）、重复版本记录按最高版本解析与按技能计数、
-`register`/`sync` 登录失败回落、`sync --prune` 的 dry-run/成功/幂等/502 失败与先重绑后清理顺序，
-以及 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、未记录目录与 404 分支；
+空列表守卫（策展删除/未批准/403 无 `sources:manage` 时非零退出）、重复版本记录按最高版本解析与
+按技能计数、`register`/`sync` 登录失败回落、`sync --prune` 的 dry-run/成功/幂等/502 失败/绑定守卫/
+安全迁移顺序，以及悬空绑定自愈与 pull 的创建、幂等、摘要篡改、漂移、`--force`、`--prune`、
+未记录目录与 404 分支；
 CI 跑同一条命令：
 
 ```bash

@@ -99,7 +99,8 @@ python3 -m http.server 8099 --bind 0.0.0.0  # internal network only
 ./scripts/agenthub-skill-source.sh sync --apply
 ./scripts/agenthub-skill-source.sh pull --apply
 ./scripts/agenthub-skill-source.sh bind-skills --apply --agent agenttest
-# Optional on upgrades (after bind-skills --apply): retire stale source-owned catalogue records
+# On upgrades, rebind after importing new records and before pruning:
+# sync --apply -> bind-skills --apply -> sync --apply --prune -> pull --apply
 ./scripts/agenthub-skill-source.sh sync --apply --prune
 ```
 
@@ -228,11 +229,14 @@ must be changed to an address it can reach.
 to its **highest semantic version** (agenthub's dedup key is `(namespace, name, version)`, so a
 version bump leaves old records in the catalogue), logs ignored superseded records, then fetches
 each selected manual and decides what to do with the local copy. To remove those old records from
-agenthub itself, run `bind-skills --apply` first (so agent bindings point at the highest-version
-ids), then `sync --apply --prune`: agenthub's `POST /api/registry-sources/{id}/prune` deletes only
+agenthub itself on an upgrade, run `sync --apply` (import the new records), then
+`bind-skills --apply` (rebind to the highest-version ids — **after** import and **before** prune),
+then `sync --apply --prune`: agenthub's `POST /api/registry-sources/{id}/prune` deletes only
 source-owned records absent from the current upstream payload, refuses empty/truncated/broken
-payloads, and leaves `last_sync_count` and agent bindings untouched. `pull` still resolves the
-highest version as defence in depth.
+payloads, and leaves `last_sync_count` and agent bindings untouched. `sync --prune` refuses to
+delete a record while an agent still binds its id; `bind-skills` also removes dangling ids whose
+records no longer exist, so rerunning it repairs the binding instead of growing it. `pull` still
+resolves the highest version as defence in depth.
 
 | Local state | Action |
 | --- | --- |
@@ -247,8 +251,9 @@ but unapproved records (curation) simply produce a warning. An owner session see
 an empty listing means the records were curated/deleted and `last_sync_count` is stale — also a
 warning, not an error. Only a non-owner identity (an API key with `IsOwner=false`) inspects the
 registry source's `last_sync_count`: when it is greater than zero `pull` exits non-zero instead of
-silently returning 0, and when that lookup is refused (403) it prints an actionable warning about
-using an owner session rather than requiring `sources:manage` beyond `resources:read`.
+silently returning 0, and when that lookup is refused (403) it also exits non-zero with an
+actionable message about rerunning with an owner session rather than requiring `sources:manage`
+beyond `resources:read`.
 
 Before writing, `pull` validates the safe slug, front matter when present (strictly parsed,
 with **exactly** `name` and `description`, `name` equal to the skill slug and non-empty
@@ -312,16 +317,17 @@ add the host mapping to the agenthub container or serve the file at an address i
 
 ## 🧪 Verification
 
-`make verify` runs `bash -n` plus `tests/acceptance.sh` (126 checks), a self-contained suite with a
+`make verify` runs `bash -n` plus `tests/acceptance.sh` (140 checks), a self-contained suite with a
 local agenthub mock. It checks the script syntax, both registry payloads, the manual format contract
 (four records, unique names, strictly parsed front matter with `name` matching the slug and
 `description` matching the payload, the canonical 7-row capability-to-tool mapping table, README
 example parity, 8–10 numbered steps, under 200 characters per step, under 256 KiB), the pull
 front-matter validation matrix, the URL/namespace guards, trailing-slash normalisation, restricted
 visibility (API key cannot see restricted records; owner session can pull/bind them), the
-empty-listing guard (curation, stale `last_sync_count`, 403 without `sources:manage`), duplicate
-version resolution and skill-count summaries, `sync --prune` (dry-run, success, idempotence, 502
-failure, rebind-before-prune order), login-failure fallback for `register`/`sync`, and the pull
+empty-listing guard (curation, stale `last_sync_count`, 403 fail-closed without `sources:manage`),
+duplicate version resolution and skill-count summaries, `sync --prune` (dry-run, success,
+idempotence, 502 failure, binding guard, safe migration order), dangling-id repair, login-failure
+fallback for `register`/`sync`, and the pull
 branches for create, idempotence, tampered digests, drift, `--force`, `--prune`, unrecorded
 directories and 404 manuals.
 CI runs the same command:
